@@ -220,9 +220,14 @@ export function workflowTemplates(options: {
   model?: string
   plugins?: string
   actionRef?: string
+  /** Exact npm version, so the template does not resolve `latest` at run time. */
+  version?: string
   stack?: Stack
 }): WorkflowFile[] {
   const actionRef = options.actionRef ?? "v0"
+  // A template without a version still has to be usable, so it falls back to the
+  // floating tag rather than printing `undefined` into a workflow file.
+  const version = options.version ?? "latest"
   const configRef = options.configRef ?? "main"
   const plugins = options.plugins ?? "@eduardo191labs/opencode-free-pi@latest"
 
@@ -296,6 +301,10 @@ jobs:
       - uses: eduardo191-star/opencode-actions@${actionRef}
         with:
           event: \${{ github.event.client_payload.event || github.event_name }}
+          # Pinned, not a floating tag. npm's CDN served the previous release
+          # minutes after a publish, so a fix already on npm was not the one
+          # that ran.
+          version: ${version}
           github-token: \${{ secrets.GITHUB_TOKEN }}
           # Empty for a manual run: GitHub's own event file describes the
           # dispatch, not the event being handled, and the CLI says so.

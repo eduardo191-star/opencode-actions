@@ -150,19 +150,29 @@ runs:
 
         echo "→ installing @eduardo191labs/opencode-actions@$VERSION (ref ${ACTION_REF:-none})"
 
-        # npm needs a moment before a freshly published version is resolvable.
-        # Retry rather than failing the whole run on propagation lag.
-        ATTEMPT=1
-        until npm install --prefix "$RUNNER_TEMP/opencode-actions" \
-          "@eduardo191labs/opencode-actions@$VERSION" --no-audit --no-fund; do
-          if [ "$ATTEMPT" -ge 5 ]; then
-            echo "::error::could not install @eduardo191labs/opencode-actions@$VERSION after $ATTEMPT attempts"
-            exit 1
-          fi
-          echo "  attempt $ATTEMPT failed; retrying in 15s"
-          ATTEMPT=$((ATTEMPT + 1))
-          sleep 15
-        done
+        # `@latest` is a floating tag behind a CDN, and the CDN answered with the
+        # previous release minutes after a publish. That is how a fix already on
+        # npm was not the one that ran. An exact version is cached by content, so
+        # pinning it removes the lag; `latest` still retries while propagation
+        # catches up.
+        npm install --prefix "$RUNNER_TEMP/opencode-actions" \
+          "@eduardo191labs/opencode-actions@$VERSION" --no-audit --no-fund \
+          --prefer-online 2>/dev/null && FOUND=1 || FOUND=0
+
+        if [ "$FOUND" != "1" ]; then
+          ATTEMPT=1
+          until npm install --prefix "$RUNNER_TEMP/opencode-actions" \
+            "@eduardo191labs/opencode-actions@$VERSION" --no-audit --no-fund \
+            --prefer-online; do
+            if [ "$ATTEMPT" -ge 5 ]; then
+              echo "::error::could not install @eduardo191labs/opencode-actions@$VERSION after $ATTEMPT attempts"
+              exit 1
+            fi
+            echo "  attempt $ATTEMPT failed; retrying in 15s"
+            ATTEMPT=$((ATTEMPT + 1))
+            sleep 15
+          done
+        fi
 
         node -e '
           const pkg = require(process.env.RUNNER_TEMP + "/opencode-actions/node_modules/@eduardo191labs/opencode-actions/package.json");

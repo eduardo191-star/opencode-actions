@@ -35,6 +35,22 @@ const MARKER = "uses: eduardo191-star/opencode-actions@"
 
 
 
+/**
+ * The version of the package generating the templates.
+ *
+ * Pinned into each workflow so a repository runs the release that wrote its
+ * workflow. `latest` is a floating tag behind a CDN: it served the previous
+ * release minutes after a publish, and the fix already on npm was not the one
+ * that ran.
+ */
+export function packageVersion(): string {
+  try {
+    return createRequire(import.meta.url)("../package.json").version as string
+  } catch {
+    return "latest"
+  }
+}
+
 interface InstallOptions {
   owner: string
   repo?: string
@@ -124,6 +140,7 @@ async function main() {
         model: options.model,
         plugins: options.plugins,
         actionRef: options.actionRef,
+        version: packageVersion(),
         stack: found.stack,
       })
 
