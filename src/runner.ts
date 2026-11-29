@@ -45,7 +45,9 @@ export interface RunResult {
   /** Tool calls in order. */
   tools: { name: string; input: unknown; status: "completed" | "error"; output?: string; error?: string }[]
   cost: number
-  tokens: { input?: number; output?: number; reasoning?: number }
+  /** The model that actually answered, when the stream named it. */
+  model?: string
+  tokens: { input?: number; output?: number; reasoning?: number; cacheRead?: number; cacheWrite?: number }
   sessionID?: string
   error?: string
   durationMs: number
@@ -116,6 +118,7 @@ export function createRenderer(mode: RenderMode = "github", out: NodeJS.Writable
   }
   let started = Date.now()
   let outputLines = 0
+  let tools = 0
 
   if (mode === "github") {
     // GitHub folds long output; each step gets a ::group:: so the run log reads like a TUI.
@@ -128,8 +131,11 @@ export function createRenderer(mode: RenderMode = "github", out: NodeJS.Writable
       for (const line of lines) write(c(ANSI.cyan, line))
     },
     toolLine(icon, title, detail) {
+      tools += 1
+      // The running count is what makes a long log navigable: "this is tool 31"
+      // says whether the run is stuck or merely thorough.
       const suffix = detail ? c(ANSI.dim, ` (${detail})`) : ""
-      write(`${c(ANSI.magenta, icon)} ${c(ANSI.bold, title)}${suffix}`)
+      write(c(ANSI.dim, String(tools).padStart(2, " ")) + " " + `${c(ANSI.magenta, icon)} ${c(ANSI.bold, title)}${suffix}`)
       outputLines = 0
     },
     toolOutput(text) {
@@ -140,7 +146,14 @@ export function createRenderer(mode: RenderMode = "github", out: NodeJS.Writable
       // because a failure is usually at one end.
       const lines = body.split("\n")
       const max = 40
-      const shown = lines.length <= max ? lines : [...lines.slice(0, 20), c(ANSI.dim, `… ${lines.length - max} more lines`), ...lines.slice(-19)]
+      const shown =
+        lines.length <= max
+          ? lines
+          : [
+              ...lines.slice(0, 20),
+              c(ANSI.dim, `… ${lines.length - 40} of ${lines.length} lines hidden`),
+              ...lines.slice(-19),
+            ]
       for (const line of shown) write(c(ANSI.dim, `   │ ${line}`))
       outputLines = shown.length
     },
@@ -175,6 +188,7 @@ export function createRenderer(mode: RenderMode = "github", out: NodeJS.Writable
         tokens.input !== undefined ? `${fmt(tokens.input)} in` : null,
         out ? `${fmt(out)} out` : null,
         reasoning ? `${fmt(reasoning)} reasoning` : null,
+        tokens.cacheRead ? `${fmt(tokens.cacheRead)} cached` : null,
         rate,
         `${tools} tool${tools === 1 ? "" : "s"}`,
         `${seconds.toFixed(1)}s`,
@@ -203,6 +217,20 @@ export function describeTool(name: string, input: Record<string, unknown>): { ic
     }
     return undefined
   }
+  // MCP tools arrive as `<server>_<tool>`, which is also how the permission
+  // ruleset names them. Printing the raw JSON of their arguments made the log
+  // unreadable the moment an MCP server was actually used.
+  const mcp = name.match(/^([a-z]+)_([a-z_]+)$/i)
+  if (mcp) {
+    const server = mcp[1] ?? ""
+    const tool = mcp[2] ?? ""
+    const icon = server === "github" ? "⌥" : server === "filesystem" ? "≡" : server === "thinking" ? "💭" : server === "memory" ? "◇" : "⚙"
+    const detail =
+      pick("path", "filePath", "pattern", "query", "url", "command", "name", "title", "id") ??
+      (Object.keys(input).length ? Object.values(input).find((v) => typeof v === "string") as string | undefined : undefined)
+    return { icon, title: `${server}:${tool.replaceAll("_", " ")}`, detail: detail ? truncate(detail, 110) : undefined }
+  }
+
   switch (name) {
     case "bash":
     case "shell":
@@ -310,8 +338,14 @@ export async function runOpencode(options: RunOptions): Promise<RunResult> {
 
       switch (event.type) {
         case "step_start": {
-          const model = part?.model?.id ?? event.model?.id
-          const agent = part?.agent ?? options.agent ?? "build"
+          // `session.step.started` carries `{ snapshot }`, which is where the
+          // agent and model for this step live. Earlier versions read
+          // `part.model` and `part.agent`, which are never set, so every step
+          // header was the literal string "build".
+          const snapshot = part?.snapshot ?? {}
+          const model = snapshot?.model?.id ?? snapshot?.model?.modelID ?? options.model
+          const agent = snapshot?.agent ?? options.agent ?? "build"
+          result.model = model ?? result.model
           renderer?.note("")
           renderer?.note(`┌ ${agent}${model ? ` · ${model}` : ""}`)
           break
@@ -357,16 +391,32 @@ export async function runOpencode(options: RunOptions): Promise<RunResult> {
           break
         }
         case "step_finish": {
-          result.cost += Number(part?.cost ?? 0)
+          const cost = Number(part?.cost ?? 0)
+          result.cost += cost
           const tokens = part?.tokens ?? {}
           result.tokens.input = (result.tokens.input ?? 0) + Number(tokens.input ?? 0)
           result.tokens.output = (result.tokens.output ?? 0) + Number(tokens.output ?? 0)
           result.tokens.reasoning = (result.tokens.reasoning ?? 0) + Number(tokens.reasoning ?? 0)
+          // Cache reads are the difference between a cheap step and an expensive
+          // one on the same prompt, so they are counted rather than dropped.
+          result.tokens.cacheRead = (result.tokens.cacheRead ?? 0) + Number(tokens.cache?.read ?? 0)
+          result.tokens.cacheWrite = (result.tokens.cacheWrite ?? 0) + Number(tokens.cache?.write ?? 0)
           // One line per step, so a stalled run shows which step stopped.
-          if (renderer && Number(part?.cost ?? 0) >= 0) {
-            const inTok = Number(tokens.input ?? 0)
-            const outTok = Number(tokens.output ?? 0)
-            renderer.note(`└ step · ${fmt(inTok)} in / ${fmt(outTok)} out · $${Number(part?.cost ?? 0).toFixed(4)}`)
+          if (renderer) {
+            const parts = [`${fmt(Number(tokens.input ?? 0))} in`, `${fmt(Number(tokens.output ?? 0))} out`]
+            if (Number(tokens.reasoning ?? 0) > 0) parts.push(`${fmt(Number(tokens.reasoning ?? 0))} reasoning`)
+            if (Number(tokens.cache?.read ?? 0) > 0) parts.push(`${fmt(Number(tokens.cache.read))} cached`)
+            renderer.note(`└ step${part?.reason ? ` ${part.reason}` : ""} · ${parts.join(" / ")} · $${cost.toFixed(4)}`)
+          }
+          break
+        }
+        case "background_wait": {
+          // Subagents and automation run in the background. Without this line a
+          // run that spends minutes in a child session looks frozen.
+          const jobs = (event.jobs ?? []) as { title?: string; kind?: string }[]
+          if (jobs.length) {
+            renderer?.note(c(ANSI.dim, `⏳ waiting for ${jobs.length} background job${jobs.length === 1 ? "" : "s"}`))
+            for (const job of jobs.slice(0, 5)) renderer?.note(c(ANSI.dim, `   · ${job.kind ?? "job"}: ${job.title ?? ""}`))
           }
           break
         }
@@ -410,6 +460,8 @@ export async function runOpencode(options: RunOptions): Promise<RunResult> {
       result.error = error.message
       result.exitCode = -1
       result.durationMs = Date.now() - started
+      renderer?.note(c(ANSI.red, `✗ could not start ${executable}: ${error.message}`))
+      renderer?.close()
       resolve(result)
     })
 
@@ -424,9 +476,15 @@ export async function runOpencode(options: RunOptions): Promise<RunResult> {
       result.exitCode = code ?? -1
       result.ok = code === 0 && !result.error
       if (!result.ok && !result.error) result.error = stderr.trim().split("\n").slice(-5).join("\n")
+      if (!result.ok && renderer) {
+        // The reason a run failed is the whole value of the log at that moment.
+        renderer.note(c(ANSI.red, `✗ exit ${result.exitCode}${result.error ? `: ${result.error.split("\n")[0]}` : ""}`))
+      }
       result.durationMs = Date.now() - started
       renderer?.summary({
-        model: options.model,
+        // The stream reports the model that actually answered, which is not
+        // always the one requested — a provider alias resolves to something else.
+        model: result.model ?? options.model,
         cost: result.cost,
         tokens: result.tokens as Record<string, number>,
         durationMs: result.durationMs,

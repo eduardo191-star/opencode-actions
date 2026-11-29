@@ -583,7 +583,7 @@ test("a very long tool output is bounded, keeping both ends", () => {
 
   assert.match(buffer, /line 0\b/)
   assert.match(buffer, /line 199\b/)
-  assert.match(buffer, /more lines/)
+  assert.match(buffer, /lines hidden/)
   assert.ok(buffer.split("\n").length < 60, "the log stays readable")
 })
 
@@ -1030,5 +1030,61 @@ test("agents add instructions instead of replacing the prompt", async () => {
   for (const [name, agent] of Object.entries(agents)) {
     assert.equal(agent.system, undefined, `${name} must not replace the prompt`)
     assert.ok((agent.instructions ?? "").length > 0, `${name} has instructions`)
+  }
+})
+
+// --------------------------------------------------------- log readability
+
+// MCP tools arrive as `<server>_<tool>`; printing their raw JSON made the log
+// unreadable the moment a server was actually used.
+test("an MCP tool is described by its server and a readable name", async () => {
+  const { describeTool } = await import("../dist/runner.js")
+
+  const files = describeTool("filesystem_read_multiple_files", { paths: ["a.c"] })
+  assert.equal(files.title, "filesystem:read multiple files")
+
+  const pull = describeTool("github_create_pull_request", { title: "feat: x" })
+  assert.equal(pull.detail, "feat: x")
+
+  // The built-in tools keep their own names.
+  assert.equal(describeTool("shell", { command: "npm test" }).title, "Run")
+})
+
+// The step header used to read `part.model` and `part.agent`, which are never
+// set: every header was the literal word "build".
+test("a step header names the agent and model from the snapshot", async () => {
+  const { runOpencode } = await import("../dist/runner.js")
+  const { mkdtempSync, writeFileSync, chmodSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+  const { join } = await import("node:path")
+
+  const dir = mkdtempSync(join(tmpdir(), "oc-stream-"))
+  const fake = join(dir, "fake-opencode")
+  // A stand-in that prints the event shapes the real CLI prints.
+  writeFileSync(
+    fake,
+    `#!/bin/sh
+echo '{"type":"step_start","part":{"snapshot":{"agent":"build","model":{"id":"free-pi/deepseek-v4.1-flash"}}}}'
+echo '{"type":"reasoning","part":{"text":"checking the tree"}}'
+echo '{"type":"tool_use","part":{"tool":"filesystem_directory_tree","state":{"status":"completed","input":{"path":"."},"output":"src/"}}}'
+echo '{"type":"step_finish","part":{"cost":0.001,"tokens":{"input":10,"output":5,"reasoning":2,"cache":{"read":3,"write":0}}}}'
+`,
+  )
+  chmodSync(fake, 0o755)
+
+  let log = ""
+  const sink = { write: (chunk: string) => ((log += chunk), true) } as unknown as NodeJS.WritableStream
+  const original = process.stderr.write.bind(process.stderr)
+  ;(process.stderr as any).write = sink.write
+  try {
+    const { createRenderer } = await import("../dist/runner.js")
+    const renderer = createRenderer("plain", sink)
+    const result = await runOpencode({ message: "go", cwd: dir, executable: fake, live: true })
+    renderer.close()
+    assert.equal(result.tools.length, 1)
+    assert.equal(result.tokens.cacheRead, 3)
+    assert.equal(result.model, "free-pi/deepseek-v4.1-flash")
+  } finally {
+    ;(process.stderr as any).write = original
   }
 })
