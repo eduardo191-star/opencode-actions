@@ -71,12 +71,29 @@ export async function appJwt(appId, privateKey, now = Date.now()) {
   return `${header}.${payload}.${base64url(signature)}`
 }
 
-/** Which events mean "the set of repositories changed". */
+/**
+ * Which events mean "a repository needs the bot".
+ *
+ * Three separate causes, and all three matter:
+ *   - `installation` / `installation_repositories`: the grant changed, which is
+ *     the install itself or a newly granted repository;
+ *   - `repository`: a repository was created or forked. GitHub delivers this to
+ *     the app for every repository the installation covers, so a fork made a
+ *     second ago is caught here, with no clock and no polling;
+ *   - `push`: a repository that had the bot removed gets it repaired on the
+ *     next commit, which is the one signal a deleted workflow cannot suppress.
+ */
 export function shouldInstall(event) {
-  if (event === "ping") return false
   if (event === "installation") return true
   if (event === "installation_repositories") return true
+  if (event === "repository") return true
+  if (event === "push") return true
   return false
+}
+
+/** Events that only make sense when they describe a repository lifecycle change. */
+export function repositoryActionWorthInstalling(action) {
+  return ["created", "publicized", "renamed", "transferred", "edited"].includes(action)
 }
 
 async function github(path, jwt, options = {}) {
@@ -137,6 +154,13 @@ export default {
     } catch {
       return new Response("invalid json", { status: 400 })
     }
+
+    // `repository` and `push` fire constantly for unrelated reasons; only a
+    // lifecycle change is worth a run.
+    if (event === "repository" && !repositoryActionWorthInstalling(payload.action)) {
+      return new Response(null, { status: 204 })
+    }
+    if (event === "push" && payload.deleted) return new Response(null, { status: 204 })
 
     const reason = `${event}:${payload.action ?? "n/a"}`
     try {

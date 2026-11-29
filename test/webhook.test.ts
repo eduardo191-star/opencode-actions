@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { createHmac } from "node:crypto"
-import worker, { verifySignature, shouldInstall, appJwt } from "../webhook/worker.js"
+import worker, { verifySignature, shouldInstall, appJwt, repositoryActionWorthInstalling } from "../webhook/worker.js"
 
 const SECRET = "s3cret"
 
@@ -34,15 +34,29 @@ test("verifySignature rejects a missing or malformed header", async () => {
   assert.equal(await verifySignature("", "{}", signature("{}")), false)
 })
 
-// The webhook exists for exactly two events: an installation appearing and a
-// repository being granted to it. Everything else must stay silent, or every
-// push would trigger an install run.
-test("shouldInstall only fires for repository-set changes", () => {
+// Without a schedule, the webhook is the only trigger, so it has to cover every
+// way a repository can appear: an installation, a granted repository, a created
+// or forked repository, and a commit to one where the bot was removed.
+test("shouldInstall covers every way a repository needs the bot", () => {
   assert.equal(shouldInstall("installation"), true)
   assert.equal(shouldInstall("installation_repositories"), true)
-  assert.equal(shouldInstall("push"), false)
+  assert.equal(shouldInstall("repository"), true)
   assert.equal(shouldInstall("pull_request"), false)
   assert.equal(shouldInstall("ping"), false)
+})
+
+test("repository events only run for lifecycle changes", () => {
+  assert.equal(repositoryActionWorthInstalling("created"), true)
+  assert.equal(repositoryActionWorthInstalling("publicized"), true)
+  assert.equal(repositoryActionWorthInstalling("edited"), true)
+  // A description tweak must not spend a runner.
+  assert.equal(repositoryActionWorthInstalling("archived"), false)
+  assert.equal(repositoryActionWorthInstalling(undefined), false)
+})
+
+// A push fires on every commit; only the deletion flag is noise to ignore.
+test("shouldInstall fires on push so a removed bot is repaired", () => {
+  assert.equal(shouldInstall("push"), true)
 })
 
 test("an unsigned request is refused before the payload is parsed", async () => {

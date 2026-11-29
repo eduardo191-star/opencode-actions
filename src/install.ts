@@ -46,7 +46,8 @@ interface InstallOptions {
   /** Extra name/value pairs written to every repository, one PUT each. */
   extraSecrets: { name: string; value: string }[]
   dryRun: boolean
-  includeForks: boolean
+  /** Skip forks. Off by default; a fork is still a repository. */
+  excludeForks: boolean
   includeArchived: boolean
   onlyPublic: boolean
   exclude: string[]
@@ -189,7 +190,7 @@ async function selectRepos(github: GitHub, options: InstallOptions, app: AppCred
     .filter((repo) => {
       if (options.onlyPublic && repo.private) return false
       if (!options.includeArchived && repo.archived) return false
-      if (!options.includeForks && repo.fork) return false
+      if (options.excludeForks && repo.fork) return false
       if (repo.disabled) return false
       if (options.exclude.some((pattern) => repo.repo === pattern || `${repo.owner}/${repo.repo}` === pattern)) return false
       return true
@@ -247,7 +248,7 @@ async function listRepos(github: GitHub, options: InstallOptions) {
     .filter((repo) => {
       if (options.onlyPublic && repo.private) return false
       if (!options.includeArchived && repo.archived) return false
-      if (!options.includeForks && repo.fork) return false
+      if (options.excludeForks && repo.fork) return false
       if (repo.disabled) return false
       if (options.exclude.some((pattern) => repo.repo === pattern || `${repo.owner}/${repo.repo}` === pattern)) return false
       return true
@@ -258,8 +259,11 @@ async function listRepos(github: GitHub, options: InstallOptions) {
 function skipReason(found: Awaited<ReturnType<typeof detect>>, options: InstallOptions): string | null {
   if (found.repo.archived && !options.includeArchived) return "archived"
   if (found.repo.disabled) return "disabled"
-  if (found.repo.fork && !options.includeForks) return "fork"
   if (found.repo.private && options.onlyPublic) return "private"
+  // Forks are included by default: they get pull requests and issues like any
+  // other repository, and skipping them left the bot out of exactly the place
+  // a contributor works. `--exclude-forks` opts out.
+  if (found.repo.fork && options.excludeForks) return "fork"
   return null
 }
 
@@ -343,7 +347,7 @@ function parseArgs(argv: string[]): InstallOptions {
     secretValue: process.env.FREEPI_JWT,
     extraSecrets: [],
     dryRun: false,
-    includeForks: false,
+    excludeForks: false,
     includeArchived: false,
     onlyPublic: false,
     exclude: [],
@@ -385,7 +389,10 @@ function parseArgs(argv: string[]): InstallOptions {
         options.exclude.push(next()!)
         break
       case "--include-forks":
-        options.includeForks = true
+        // Kept so an existing call site does not fail; it is the default now.
+        break
+      case "--exclude-forks":
+        options.excludeForks = true
         break
       case "--include-archived":
         options.includeArchived = true
@@ -446,7 +453,8 @@ Flags:
   --secret-name <name>   Secret to copy (default: FREEPI_JWT)
   --secret-value <text>  Secret value; defaults to $FREEPI_JWT
   --exclude <name>       Repository to skip (repeatable)
-  --include-forks        Also install in forks
+  --include-forks        Accepted for compatibility (forks are included by default)
+  --exclude-forks        Skip forked repositories
   --include-archived     Also install in archived repositories
   --only-public          Only public repositories
   --auto                 Only repositories where the bot is not installed yet
