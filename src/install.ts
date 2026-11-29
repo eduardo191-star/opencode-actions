@@ -128,6 +128,7 @@ async function main() {
 
       let written = 0
       let skipped = 0
+      let removed: string[] = []
       for (const workflow of workflows) {
         const existing = await github.getFile(ref, workflow.path).catch(() => null)
         if (existing && !existing.content.includes(MARKER)) {
@@ -139,6 +140,12 @@ async function main() {
         await putFile(github, ref, workflow.path, workflow.content, `chore(install): add ${workflow.path.split("/").pop()}`, found.repo.defaultBranch, existing?.sha)
         written++
       }
+
+      // Five files became one. Removing the old ones is part of installing, not
+      // a cleanup someone has to remember: a repository with both would run the
+      // same event twice and the second copy would fight the first.
+      removed = await removeRetiredWorkflows(github, ref, workflows.map((w) => w.path), found.repo.defaultBranch)
+      if (removed.length) console.error(`  - removed ${removed.join(", ")}`)
 
       // The whole feature set depends on this secret; copy it from the caller.
       if (options.secretValue) {
@@ -159,8 +166,9 @@ async function main() {
       await enableWorkflowPermissions(github, ref).catch(() => {})
 
       const secrets = secretsWritten + (options.secretValue ? 1 : 0)
-      results.push({ repo: name, action: "installed", detail: `${written} written, ${skipped} untouched, ${secrets} secrets` })
-      console.error(`  ✓ ${written} workflows written, ${skipped} untouched, ${secrets} secrets`)
+      const retired = removed.length ? `, ${removed.length} retired removed` : ""
+      results.push({ repo: name, action: "installed", detail: `${written} written, ${skipped} untouched, ${secrets} secrets${retired}` })
+      console.error(`  ✓ ${written} workflows written, ${skipped} untouched, ${secrets} secrets${retired}`)
     } catch (error) {
       results.push({ repo: name, action: "failed", detail: (error as Error).message })
       console.error(`  ✗ ${name}: ${(error as Error).message}`)
@@ -265,6 +273,37 @@ function skipReason(found: Awaited<ReturnType<typeof detect>>, options: InstallO
   // a contributor works. `--exclude-forks` opts out.
   if (found.repo.fork && options.excludeForks) return "fork"
   return null
+}
+
+/**
+ * Delete the per-event workflows this installer used to write.
+ *
+ * Only files that still carry the bot's marker are removed: a workflow someone
+ * renamed and edited is theirs, and deleting it would undo their work.
+ */
+async function removeRetiredWorkflows(github: GitHub, ref: { owner: string; repo: string }, keep: string[], branch: string) {
+  const retired = [
+    ".github/workflows/opencode-review.yml",
+    ".github/workflows/opencode-commands.yml",
+    ".github/workflows/opencode-comments.yml",
+    ".github/workflows/opencode-commits.yml",
+    ".github/workflows/opencode-issues.yml",
+  ].filter((path) => !keep.includes(path))
+
+  const removed: string[] = []
+  for (const path of retired) {
+    const file = await github.getFile(ref, path, branch).catch(() => null)
+    if (!file || !file.content.includes(MARKER)) continue
+    await github
+      .delete(`/repos/${ref.owner}/${ref.repo}/contents/${path}`, {
+        message: `chore(install): remove ${path.split("/").pop()}, replaced by opencode.yml`,
+        sha: file.sha,
+        branch,
+      })
+      .catch(() => null)
+    removed.push(path.split("/").pop() ?? path)
+  }
+  return removed
 }
 
 async function putFile(

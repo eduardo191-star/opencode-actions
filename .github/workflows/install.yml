@@ -111,7 +111,9 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.OPENCODE_INSTALL_TOKEN || secrets.GITHUB_TOKEN }}
           FREEPI_JWT: ${{ secrets.FREEPI_JWT }}
           INPUT_OWNER: ${{ inputs.owner }}
-          INPUT_REPO: ${{ inputs.repo }}
+          # The worker names the repository that changed, so a new repository is
+          # installed on its own instead of re-scanning the whole account.
+          INPUT_REPO: ${{ github.event.client_payload.repository.name || inputs.repo }}
           INPUT_EXCLUDE: ${{ inputs.exclude }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
           INPUT_ONLY_PUBLIC: ${{ inputs.only_public }}
@@ -137,6 +139,14 @@ jobs:
           # nothing is incremental: the whole grant is re-checked.
           if [ "${INPUT_AUTO:-false}" = "true" ]; then
             ARGS+=(--auto)
+          fi
+
+          # `--repo` writes into one repository. The configuration repository is
+          # never written to, because it holds the config the bot reads.
+          CONFIG_REPO="${GITHUB_REPOSITORY_OWNER}/opencode-bot-config"
+          if [ -n "${INPUT_REPO:-}" ] && [[ "${ARGS[*]}" == *--repo* ]] && [ "$OWNER/${INPUT_REPO}" = "$CONFIG_REPO" ]; then
+            echo "· ${CONFIG_REPO} is the configuration repository; nothing to install"
+            exit 0
           fi
 
           set +e

@@ -15,6 +15,10 @@ inputs:
     description: "Inline configuration (JSON or YAML). Overrides the config repository."
     required: false
     default: ""
+  payload:
+    description: "Path to an event payload. A forwarded { event, payload } object is unwrapped."
+    required: false
+    default: ""
   config-repo:
     description: "Repository holding opencode-actions.yml, e.g. my-org/bot-config."
     required: false
@@ -255,6 +259,7 @@ runs:
         INPUT_LIVE: ${{ inputs.live }}
         INPUT_SUMMARY: ${{ inputs.summary }}
         INPUT_DRY_RUN: ${{ inputs.dry-run }}
+        INPUT_PAYLOAD: ${{ inputs.payload }}
         OPENCODE_LOG_STYLE: github
         # The configuration uses the V2 permissions ruleset; there is no V1 path.
         OPENCODE_CONFIG_PROTOCOL: v2
@@ -270,6 +275,7 @@ runs:
         if [ -n "${INPUT_PR:-}" ]; then ARGS+=(--pr "$INPUT_PR"); fi
         if [ -n "${INPUT_ISSUE:-}" ]; then ARGS+=(--issue "$INPUT_ISSUE"); fi
         if [ -n "${INPUT_RUN_ID:-}" ]; then ARGS+=(--run-id "$INPUT_RUN_ID"); fi
+        if [ -n "${INPUT_PAYLOAD:-}" ]; then ARGS+=(--payload "$INPUT_PAYLOAD"); fi
         if [ "${INPUT_DRY_RUN:-false}" = "true" ]; then ARGS+=(--dry-run); fi
 
         BIN="$RUNNER_TEMP/opencode-actions/node_modules/@eduardo191labs/opencode-actions/dist/cli.js"

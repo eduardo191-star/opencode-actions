@@ -350,7 +350,12 @@ export default {
         return new Response(null, { status: 204 })
       }
       try {
-        const result = await dispatch(env, env.TARGET_REPO ?? repo, "install-requested", {
+        // The dispatch goes to the bot's own repository, which is the only one
+        // that has the Install workflow. The repository named in the payload is
+        // what gets written, so one event installs exactly one repository
+        // instead of re-scanning the whole account.
+        const target = env.TARGET_REPO ?? repo
+        const result = await dispatch(env, target, "install-requested", {
           reason: `${event}:${payload.action ?? "n/a"}`,
           repository: repo,
         })
