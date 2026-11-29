@@ -5,7 +5,10 @@ name: Release
 # workflow compiled and tested.
 on:
   push:
-    tags: ["v*"]
+    # `v0` is a moving alias, not a release: it points at the newest commit so
+    # actions/checkout can use `@v0`, and publishing a tag named "0" fails. A
+    # release is a full version, `v1.2.3`.
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
   workflow_dispatch:
     inputs:
       version:
