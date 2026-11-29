@@ -157,9 +157,9 @@ export async function detect(github: GitHub, ref: RepoRef): Promise<Detection> {
  * repository secrets is the app id and private key, never a token that would
  * expire within the hour.
  */
-export const APP_CREDENTIAL_ENV = [
-  `          OPENCODE_APP_ID: \${{ secrets.OPENCODE_APP_ID }}`,
-  `          OPENCODE_APP_PRIVATE_KEY: \${{ secrets.OPENCODE_APP_PRIVATE_KEY }}`,
+export const APP_CREDENTIAL_WITH = [
+  `          app-id: \${{ secrets.OPENCODE_APP_ID }}`,
+  `          app-private-key: \${{ secrets.OPENCODE_APP_PRIVATE_KEY }}`,
 ].join("\n")
 
 /**
@@ -222,8 +222,9 @@ jobs:
           event: pull_request
           github-token: \${{ secrets.GITHUB_TOKEN }}
 ${common}
+${APP_CREDENTIAL_WITH}
         env:
-          FREEPI_JWT: \${{ secrets.FREEPI_JWT }}\n${APP_CREDENTIAL_ENV}
+          FREEPI_JWT: \${{ secrets.FREEPI_JWT }}
 `,
     },
     {
@@ -255,8 +256,9 @@ jobs:
           event: issue_comment
           github-token: \${{ secrets.GITHUB_TOKEN }}
 ${common}
+${APP_CREDENTIAL_WITH}
         env:
-          FREEPI_JWT: \${{ secrets.FREEPI_JWT }}\n${APP_CREDENTIAL_ENV}
+          FREEPI_JWT: \${{ secrets.FREEPI_JWT }}
 `,
     },
     {
@@ -283,8 +285,9 @@ jobs:
           event: push
           github-token: \${{ secrets.GITHUB_TOKEN }}
 ${common}
+${APP_CREDENTIAL_WITH}
         env:
-          FREEPI_JWT: \${{ secrets.FREEPI_JWT }}\n${APP_CREDENTIAL_ENV}
+          FREEPI_JWT: \${{ secrets.FREEPI_JWT }}
 `,
     },
     {
@@ -317,8 +320,9 @@ jobs:
           event: pull_request_review_comment
           github-token: \${{ secrets.GITHUB_TOKEN }}
 ${common}
+${APP_CREDENTIAL_WITH}
         env:
-          FREEPI_JWT: \${{ secrets.FREEPI_JWT }}\n${APP_CREDENTIAL_ENV}
+          FREEPI_JWT: \${{ secrets.FREEPI_JWT }}
 `,
     },
     {
@@ -347,8 +351,9 @@ jobs:
           mode: issues
           github-token: \${{ secrets.GITHUB_TOKEN }}
 ${common}
+${APP_CREDENTIAL_WITH}
         env:
-          FREEPI_JWT: \${{ secrets.FREEPI_JWT }}\n${APP_CREDENTIAL_ENV}
+          FREEPI_JWT: \${{ secrets.FREEPI_JWT }}
 `,
     },
   ]

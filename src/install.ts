@@ -26,6 +26,7 @@ import {
   appJwt,
   findInstallation,
   installationRepos,
+  installationToken,
 } from "./app-auth.js"
 
 const MARKER = "uses: eduardo191-star/opencode-actions@"
@@ -67,20 +68,31 @@ async function main() {
     ]
   }
   const app = appCredentialsFromEnv()
-  const github = new GitHub({ token: app ? appJwt(app) : options.token })
 
-  // Discovery through the app is the reason the app exists: the set of
-  // repositories is whatever the installation can see, so a repository created
-  // after this run is picked up by the next one with no webhook and no personal
-  // token. Without app credentials, fall back to the account's repository list.
-  const repos = await selectRepos(github, options, Boolean(app))
+  // Two different credentials are in play and they are not interchangeable:
+  // the app JWT can only ask the app about itself (installations, tokens), so
+  // it lists repositories; the installation token is the one that writes to a
+  // repository. Using the JWT for writes is a guaranteed 403.
+  const appJwtClient = app ? new GitHub({ token: appJwt(app) }) : null
+  const discovery = appJwtClient ?? new GitHub({ token: options.token })
+
+  const repos = await selectRepos(discovery, options, Boolean(app))
   console.error(`→ ${repos.length} repositories selected (${app ? "GitHub App" : "account token"})`)
+
+  /** The client that may write into `ref`: an installation token when using the app. */
+  const writerFor = async (ref: { owner: string; repo: string }): Promise<GitHub> => {
+    if (!app || !appJwtClient) return new GitHub({ token: options.token })
+    const installation = await findInstallation(appJwtClient, ref.owner, ref.repo)
+    if (!installation) throw new Error(`the app is not installed on ${ref.owner}/${ref.repo}`)
+    return new GitHub({ token: (await installationToken(app, installation.id)).token })
+  }
 
   const results: { repo: string; action: string; detail?: string }[] = []
 
   for (const ref of repos) {
     const name = `${ref.owner}/${ref.repo}`
     try {
+      const github = await writerFor(ref)
       const found = await detect(github, ref)
       const reason = skipReason(found, options)
       if (reason) {

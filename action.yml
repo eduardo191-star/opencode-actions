@@ -30,6 +30,14 @@ inputs:
   github-token:
     description: "Token used for GitHub operations. Needs contents, pull-requests, issues and actions scope."
     required: true
+  app-id:
+    description: "GitHub App id. When set with app-private-key, the run acts as the app instead of the token."
+    required: false
+    default: ""
+  app-private-key:
+    description: "GitHub App private key (PEM). The installation token is minted per run and never stored."
+    required: false
+    default: ""
   opencode-token:
     description: "Token for the OpenCode service, if you use a managed provider."
     required: false
@@ -228,6 +236,10 @@ runs:
       shell: bash
       env:
         GITHUB_TOKEN: ${{ inputs.github-token }}
+        # The app wins when both halves are present: the CLI exchanges the app
+        # JWT for an installation token and exports it as GITHUB_TOKEN.
+        OPENCODE_APP_ID: ${{ inputs.app-id || env.OPENCODE_APP_ID }}
+        OPENCODE_APP_PRIVATE_KEY: ${{ inputs.app-private-key || env.OPENCODE_APP_PRIVATE_KEY }}
         OPENCODE_TOKEN: ${{ inputs.opencode-token }}
         OPENCODE_ACTIONS_CONFIG_REPO: ${{ inputs.config-repo }}
         OPENCODE_ACTIONS_CONFIG_REF: ${{ inputs.config-ref }}

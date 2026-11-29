@@ -57,6 +57,48 @@ jobs:
 
       - run: npm ci && npm run build
 
+      - name: Check the credential can write secrets
+        id: preflight
+        env:
+          OPENCODE_APP_ID: ${{ secrets.OPENCODE_APP_ID }}
+          OPENCODE_APP_PRIVATE_KEY: ${{ secrets.OPENCODE_APP_PRIVATE_KEY }}
+          GITHUB_TOKEN: ${{ secrets.OPENCODE_INSTALL_TOKEN }}
+        run: |
+          set -euo pipefail
+          # The installer writes the per-repository secrets, so a missing
+          # `secrets: write` grant would fail on every repository with a 403.
+          # Finding that out here, once, beats 19 identical failures.
+          node - <<'NODE'
+          const { appJwt } = require("./dist/app-auth.js")
+          const fs = require("node:fs")
+          const id = process.env.OPENCODE_APP_ID
+          const key = process.env.OPENCODE_APP_PRIVATE_KEY
+          if (!id || !key) {
+            console.log("::warning::no app credentials; falling back to the token")
+            process.exit(0)
+          }
+          const jwt = appJwt({ appId: id, privateKey: key })
+          ;(async () => {
+            const H = { accept: "application/vnd.github+json", authorization: `Bearer ${jwt}` }
+            const installations = await (await fetch("https://api.github.com/app/installations", { headers: H })).json()
+            if (!installations.length) throw new Error("the app has no installations: install it first")
+            const token = (await (await fetch(`https://api.github.com/app/installations/${installations[0].id}/access_tokens`, { method: "POST", headers: H })).json()).token
+            const A = { accept: "application/vnd.github+json", authorization: `Bearer ${token}` }
+            const repos = await (await fetch("https://api.github.com/installation/repositories?per_page=1", { headers: A })).json()
+            const first = repos.repositories?.[0]
+            if (!first) throw new Error("the installation covers no repositories")
+            const key = await fetch(`https://api.github.com/repos/${first.owner.login}/${first.name}/actions/secrets/public-key`, { headers: A })
+            console.log(`repositories: ${repos.total_count}; can write secrets: ${key.status === 200}`)
+            if (key.status !== 200) {
+              console.log("::error::the app cannot write repository secrets. Add `secrets: write` to the app and re-approve the installation.")
+              process.exit(1)
+            }
+          })().catch((error) => {
+            console.log(`::error::${error.message}`)
+            process.exit(1)
+          })
+          NODE
+
       - name: Install
         id: install
         env:
