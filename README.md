@@ -290,6 +290,49 @@ on:
 The workflow needs `OPENCODE_APP_ID` and `OPENCODE_APP_PRIVATE_KEY`, or
 `OPENCODE_INSTALL_TOKEN` as a fallback.
 
+### Instant installation, with no schedule
+
+A clock is the wrong trigger: a repository created at 09:00 should not wait six
+hours. GitHub only lets an app react to `repository` creation through a
+**webhook**, and a webhook needs one public URL. `webhook/worker.js` is that URL,
+running on Cloudflare Workers (free tier, no dependencies, no build).
+
+```bash
+npm i -D wrangler
+npx wrangler deploy --config webhook/wrangler.toml
+npx wrangler secret put WEBHOOK_SECRET --config webhook/wrangler.toml   # any long random string
+npx wrangler secret put APP_PRIVATE_KEY --config webhook/wrangler.toml  # the app PEM
+```
+
+Then point the app at it, once:
+
+1. <https://github.com/settings/apps/opencode-actions-bot>
+2. **Webhook** → URL `https://opencode-actions-webhook.<account>.workers.dev`
+3. **Webhook secret** → the same string you stored above
+4. **Subscribe to events** → `Installation`, `Installation repositories`
+5. Save. GitHub sends a `ping`; a `204` with no body is the correct answer.
+
+What happens after a repository is created or granted:
+
+```
+GitHub ── webhook ──▶ Worker ── verify HMAC ──▶ repository_dispatch(install-requested)
+                                                        │
+                                                        ▼
+                                    Install workflow → discover → write workflows
+```
+
+The worker never writes to a repository. It verifies the signature, mints an
+installation token for the one repository it needs, and asks the `Install`
+workflow to run. The installer stays the only thing that knows how to write, so
+there is one implementation and not two.
+
+Why a worker at all: Actions cannot react to "a repository exists now" in another
+repository, and a schedule is both slow and wasteful. The six-hour sweep stays as
+a safety net for what a webhook cannot see, such as a workflow deleted by hand.
+
+The worker rejects anything whose `X-Hub-Signature-256` does not match, before
+parsing a byte of the body, and ignores every event except those two.
+
 ### A GitHub App, so new repositories are covered on their own
 
 The installer can act as a **GitHub App** instead of a personal token. That changes

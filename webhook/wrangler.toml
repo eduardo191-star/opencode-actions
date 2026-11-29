@@ -1,0 +1,27 @@
+# Cloudflare Worker that receives GitHub App webhooks.
+#
+# The free plan is enough: the volume here is one request per repository
+# creation or permission change, which is far below 100k requests per day.
+#
+#   npx wrangler deploy --config webhook/wrangler.toml
+#   npx wrangler secret put WEBHOOK_SECRET --config webhook/wrangler.toml
+#   npx wrangler secret put APP_PRIVATE_KEY --config webhook/wrangler.toml
+#
+# APP_ID and TARGET_REPO are plain variables; only the two secrets are hidden.
+
+name = "opencode-actions-webhook"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+
+# No KV, no D1, no queue: the worker verifies a signature and dispatches a
+# workflow. State lives in GitHub, where it already is.
+[vars]
+APP_ID = "5975979"
+TARGET_REPO = "eduardo191-star/opencode-actions"
+
+# The worker answers on <name>.<account>.workers.dev. A custom domain is not
+# needed; the URL is printed in the job summary after the first deploy.
+workers_dev = true
+
+[observability]
+enabled = true

@@ -1,8 +1,12 @@
 name: Install
 
 on:
-  # Discovery runs without a person: new repositories get the bot on the next
-  # pass, and a repository where the bot was removed is repaired.
+  # The webhook Worker in `webhook/` fires this the moment GitHub reports a new
+  # installation or a newly granted repository, so nothing waits for a clock.
+  repository_dispatch:
+    types: [install-requested]
+  # A slow sweep stays as the safety net for anything a webhook cannot see,
+  # such as a repository where the bot was removed by hand.
   schedule:
     - cron: "17 */6 * * *"
   workflow_dispatch:
@@ -134,6 +138,8 @@ jobs:
           if [ "${INPUT_ONLY_PUBLIC:-false}" = "true" ]; then ARGS+=(--only-public); fi
           if [ "${INPUT_INCLUDE_FORKS:-false}" = "true" ]; then ARGS+=(--include-forks); fi
           # A scheduled run must not rewrite repositories that are already done.
+          # A webhook dispatch always means "something new exists" and the whole
+          # account is re-checked; only the scheduled sweep is incremental.
           if [ "${INPUT_AUTO:-false}" = "true" ] || [ "${{ github.event_name }}" = "schedule" ]; then
             ARGS+=(--auto)
           fi

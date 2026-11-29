@@ -1,0 +1,10 @@
+{
+  "name": "@eduardo191labs/opencode-actions-webhook",
+  "private": true,
+  "description": "GitHub App webhook receiver for OpenCode Actions, deployed to Cloudflare Workers.",
+  "type": "module",
+  "scripts": {
+    "deploy": "wrangler deploy --config wrangler.toml",
+    "dev": "wrangler dev --config wrangler.toml"
+  }
+}

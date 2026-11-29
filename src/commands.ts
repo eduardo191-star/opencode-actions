@@ -50,27 +50,63 @@ export function parseCommand(body: string, config: BotConfig): CommandInvocation
   return parseInvocation(body, config)
 }
 
+/** Every way the bot answers to, longest first so `@opencode-actions-bot` wins over `@opencode`. */
+export function botHandles(config: BotConfig): string[] {
+  const layer = botLayer(config)
+  const handles = new Set<string>()
+  handles.add(`@${(layer.name ?? "opencode-actions-bot").toLowerCase()}`)
+  for (const alias of layer.aliases ?? []) handles.add(alias.startsWith("@") ? alias.toLowerCase() : `@${alias.toLowerCase()}`)
+  return [...handles].sort((a, b) => b.length - a.length)
+}
+
 export function parseInvocation(body: string, config: BotConfig): CommandInvocation | null {
   if (!body) return null
-  const prefix = botLayer(config).commands?.prefix ?? "/bot"
+  const layer = botLayer(config)
+  const prefix = (layer.commands?.prefix ?? "/bot").toLowerCase()
   const cleaned = stripFences(body)
-  const enabled = new Set(botLayer(config).commands?.enabled ?? KNOWN_COMMANDS)
+  const enabled = new Set(layer.commands?.enabled ?? KNOWN_COMMANDS)
+  const handles = botHandles(config)
+
+  const invocation = (command: string, args: string[], raw: string): CommandInvocation | null =>
+    enabled.has(command) ? { command, args, raw, actor: "", source: "issue_comment" } : null
 
   for (const line of cleaned.split(/\r?\n/)) {
     const trimmed = line.trim()
-    if (!trimmed.toLowerCase().startsWith(prefix.toLowerCase())) continue
-    const rest = trimmed.slice(prefix.length).trim()
-    if (!rest) continue
-    // Support "/bot review" and "@bot review" style invocations.
-    const [head = "", ...args] = rest.split(/\s+/)
-    const command = head.replace(/^@/, "").toLowerCase()
-    if (!enabled.has(command)) continue
-    return {
-      command,
-      args,
-      raw: trimmed,
-      actor: "",
-      source: "issue_comment",
+    const lower = trimmed.toLowerCase()
+
+    // `/bot review` and `/oc review`.
+    if (lower.startsWith(prefix)) {
+      const [head = "", ...args] = trimmed.slice(prefix.length).trim().split(/\s+/)
+      if (!head) continue
+      const found = invocation(head.replace(/^@/, "").toLowerCase(), args, trimmed)
+      if (found) return found
+      continue
+    }
+
+    // `@opencode-actions-bot review`. A mention with no command is still a
+    // mention, so it falls back to `answer`: "how does this work?" is the most
+    // common thing anyone types at a bot, and it needs no keyword.
+    for (const handle of handles) {
+      const at = lower.indexOf(handle)
+      if (at === -1) continue
+      // Not `foo@bar.com` or `user@opencode-actions-bot`: the mention must be a
+      // token of its own, or every email address would trigger a run.
+      const before = lower.slice(Math.max(0, at - 1), at)
+      const after = lower[at + handle.length] ?? " "
+      if (before && !/[\s([{>|,;:!?"'`*_~-]/.test(before)) continue
+      if (!/[\s,;:!?.()\[\]{}]/.test(after)) continue
+
+      const rest = trimmed.slice(at + handle.length).trim().replace(/^[,;:!?.]+/, "").trim()
+      const [head = "", ...args] = rest.split(/\s+/)
+      const command = head.replace(/^@/, "").toLowerCase()
+
+      if (command) {
+        const found = invocation(command, args, trimmed)
+        if (found) return found
+      }
+      // A bare mention, or a mention of something that is not a command.
+      const answer = invocation("answer", rest ? [rest] : [], trimmed)
+      if (answer) return answer
     }
   }
   return null

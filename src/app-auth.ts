@@ -104,46 +104,69 @@ export async function installationToken(
   return { token: data.token, expiresAt: data.expires_at }
 }
 
-/** A client acting as the installation, ready for repository calls. */
-export async function installationClient(
-  credentials: AppCredentials,
-  installationId: number,
-): Promise<GitHub> {
-  const { token } = await installationToken(credentials, installationId)
-  return new GitHub({ token, userAgent: "opencode-actions-app" })
-}
-
 /**
  * Every repository the app can reach.
  *
- * This is the discovery primitive: a repository created after the app was
- * installed is listed here on the next call, with no webhook and no polling of
- * a personal token. It also means the bot can never guess its way into a
- * repository the owner did not grant.
+ * `GET /installation/repositories` does **not** accept the app JWT: it answers
+ * `401 Bad credentials` even though `/app/installations` works with the same
+ * token. It needs an installation token, so one is minted per installation.
+ *
+ * This is also the honest discovery primitive: the list is exactly what the
+ * owner granted, so a repository the app was not given can never be found.
  */
-export async function installationRepos(client: GitHub): Promise<
-  { owner: string; repo: string; private: boolean; archived: boolean; disabled: boolean; fork: boolean }[]
+export async function installationRepos(
+  app: GitHub,
+  credentials: AppCredentials,
+): Promise<
+  {
+    owner: string
+    repo: string
+    private: boolean
+    archived: boolean
+    disabled: boolean
+    fork: boolean
+  }[]
 > {
-  const out: { owner: string; repo: string; private: boolean; archived: boolean; disabled: boolean; fork: boolean }[] = []
-  let page = 1
-  for (;;) {
-    const data = await client.get<any>(`/installation/repositories?per_page=100&page=${page}`)
-    const repos = data.repositories ?? []
-    for (const repo of repos) {
-      const owner = repo.owner?.login
-      if (!owner) continue
-      out.push({
-        owner,
-        repo: repo.name,
-        private: Boolean(repo.private),
-        archived: Boolean(repo.archived),
-        disabled: Boolean(repo.disabled),
-        fork: Boolean(repo.fork),
-      })
+  const installations = await app.get<any[]>("/app/installations?per_page=100")
+  const out: {
+    owner: string
+    repo: string
+    private: boolean
+    archived: boolean
+    disabled: boolean
+    fork: boolean
+  }[] = []
+
+  for (const installation of installations ?? []) {
+    const owner = installation.account?.login
+    if (!owner) continue
+    let token: string
+    try {
+      token = (await installationToken(credentials, installation.id)).token
+    } catch {
+      // An installation that cannot mint a token (suspended, revoked) is
+      // skipped rather than failing discovery for every other account.
+      continue
     }
-    if (repos.length < 100) break
-    page++
-    if (page > 20) break
+    const client = new GitHub({ token, userAgent: "opencode-actions-app" })
+    let page = 1
+    for (;;) {
+      const data = await client.get<any>(`/installation/repositories?per_page=100&page=${page}`)
+      const repos = data.repositories ?? []
+      for (const repo of repos) {
+        out.push({
+          owner: repo.owner?.login ?? owner,
+          repo: repo.name,
+          private: Boolean(repo.private),
+          archived: Boolean(repo.archived),
+          disabled: Boolean(repo.disabled),
+          fork: Boolean(repo.fork),
+        })
+      }
+      if (repos.length < 100) break
+      page++
+      if (page > 20) break
+    }
   }
   return out
 }

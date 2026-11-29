@@ -180,8 +180,10 @@ export interface DescribeConfig {
 
 /** GitHub-side behaviour. Never forwarded to OpenCode. */
 export interface BotLayer {
-  /** Display name used in comments and commit trailers. */
+  /** Display name used in comments and commit trailers, and the `@mention`. */
   name?: string
+  /** Extra `@handles` the bot answers to, e.g. the app slug and a short form. */
+  aliases?: string[]
   /** Emoji used in the comment header. */
   emoji?: string
   /** Base branch for autofix PRs and issue implementations. */

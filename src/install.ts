@@ -24,6 +24,7 @@ import { detect, workflowTemplates } from "./detect.js"
 import {
   appCredentialsFromEnv,
   appJwt,
+  type AppCredentials,
   findInstallation,
   installationRepos,
   installationToken,
@@ -76,7 +77,7 @@ async function main() {
   const appJwtClient = app ? new GitHub({ token: appJwt(app) }) : null
   const discovery = appJwtClient ?? new GitHub({ token: options.token })
 
-  const repos = await selectRepos(discovery, options, Boolean(app))
+  const repos = await selectRepos(discovery, options, app)
   console.error(`→ ${repos.length} repositories selected (${app ? "GitHub App" : "account token"})`)
 
   /** The client that may write into `ref`: an installation token when using the app. */
@@ -176,14 +177,14 @@ async function main() {
   if (summary.failed) process.exitCode = 1
 }
 
-async function selectRepos(github: GitHub, options: InstallOptions, useApp: boolean) {
+async function selectRepos(github: GitHub, options: InstallOptions, app: AppCredentials | null) {
   if (options.repo) {
     const ref = parseRepo(`${options.owner}/${options.repo}`)
     return [ref]
   }
-  if (!useApp) return listRepos(github, options)
+  if (!app) return listRepos(github, options)
 
-  const candidates = await listAllInstalledRepos(github, options.owner)
+  const candidates = await listAllInstalledRepos(github, options.owner, app)
   return candidates
     .filter((repo) => {
       if (options.onlyPublic && repo.private) return false
@@ -203,24 +204,15 @@ async function selectRepos(github: GitHub, options: InstallOptions, useApp: bool
  * this call sees a repository seconds after it is created. A repository-scoped
  * installation returns exactly its one repository, which is correct too.
  */
-async function listAllInstalledRepos(github: GitHub, owner: string) {
-  const owners = owner.startsWith("org:") ? [owner.slice(4)] : [owner]
-  const ownNames = new Set<string>()
-  for (const account of owners) {
-    const installation = await findInstallation(github, account).catch(() => null)
-    if (!installation) {
-      console.error(`· no app installation for ${account}`)
-      continue
-    }
-    ownNames.add(account)
-  }
-  if (!ownNames.size) return []
+async function listAllInstalledRepos(github: GitHub, owner: string, credentials: AppCredentials) {
+  const owners = new Set<string>()
+  // An explicit target narrows the result; the default is everything the app
+  // was granted, which is what "install itself" means.
+  const target = owner.startsWith("org:") ? owner.slice(4) : owner
+  if (target) owners.add(target)
 
-  // The caller already holds an app JWT client, so the installation's
-  // repositories are one call away. A repository created a second ago is
-  // already listed here.
-  const repos = await installationRepos(github)
-  return repos.filter((repo) => ownNames.has(repo.owner))
+  const repos = await installationRepos(github, credentials)
+  return target ? repos.filter((repo) => repo.owner === target) : repos
 }
 
 async function listRepos(github: GitHub, options: InstallOptions) {

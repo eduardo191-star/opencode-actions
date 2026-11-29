@@ -3,3 +3,5 @@ dist/
 *.log
 .DS_Store
 .app-credentials.json
+webhook/node_modules/
+webhook/.wrangler/
