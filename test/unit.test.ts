@@ -5,6 +5,7 @@ import { parseYaml, parseConfigText, mergeConfig } from "../dist/loader.js"
 import { DEFAULT_CONFIG } from "../dist/config.js"
 import { parseInvocation, canRun } from "../dist/commands.js"
 import { assigneeIsBot } from "../dist/actions.js"
+import { isGeneratedArtifact } from "../dist/git.js"
 import { compileConfig, buildPermissionRules } from "../dist/compile.js"
 import { buildInlineComments, rightSideLines, matchGlob, tail } from "../dist/actions.js"
 import { assertWorkflowWrites, assertBranchWrites, PermissionError } from "../dist/git.js"
@@ -439,4 +440,22 @@ test("an issue counts as delegated only when it is assigned to the bot", () => {
   assert.equal(assigneeIsBot({}), false)
   // A different app must not be mistaken for this one.
   assert.equal(assigneeIsBot({ assignee: { login: "dependabot[bot]" } }), false)
+})
+
+// ------------------------------------------------------------------ artefacts
+
+// The bot stages with `git add -A`, so a missing ignore rule put a compiled
+// `__pycache__` file into a real pull request it opened.
+test("generated artefacts are recognised whatever the repository ignores", () => {
+  assert.equal(isGeneratedArtifact("__pycache__/math.cpython-314.pyc"), true)
+  assert.equal(isGeneratedArtifact("src/app/__pycache__/x.pyc"), true)
+  assert.equal(isGeneratedArtifact("build/classes/Main.class"), true)
+  assert.equal(isGeneratedArtifact("node_modules/left-pad/index.js"), true)
+  assert.equal(isGeneratedArtifact(".venv/lib/python3/site.py"), true)
+  assert.equal(isGeneratedArtifact(".DS_Store"), true)
+  // Source is never an artefact, including a file that merely ends in a name
+  // that looks like one.
+  assert.equal(isGeneratedArtifact("src/math.py"), false)
+  assert.equal(isGeneratedArtifact("docs/class-guide.md"), false)
+  assert.equal(isGeneratedArtifact("preview__.so.md"), false)
 })

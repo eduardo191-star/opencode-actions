@@ -29,15 +29,26 @@ export interface GitState {
 }
 
 export async function state(cwd: string): Promise<GitState> {
-  const [branch, sha, status] = await Promise.all([
+  const [branch, sha, status, ignored] = await Promise.all([
     git(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]),
     git(cwd, ["rev-parse", "HEAD"]),
     git(cwd, ["status", "--porcelain"]),
+    // Generated files that a repository does not ignore — a `__pycache__`, an
+    // editor swap file, a build output — would otherwise be committed by `git
+    // add -A` and open a pull request that carries them.
+    git(cwd, ["status", "--porcelain", "--ignored=matching"]),
   ])
+  const generated = new Set(
+    ignored.stdout
+      .split("\n")
+      .filter((line) => line.startsWith("!! "))
+      .map((line) => line.slice(3).trim()),
+  )
   const changedFiles = status.stdout
     .split("\n")
     .filter(Boolean)
     .map((line) => line.slice(3).trim())
+    .filter((path) => !generated.has(path) && !isGeneratedArtifact(path))
   return {
     branch: branch.stdout.trim(),
     sha: sha.stdout.trim(),
@@ -45,6 +56,20 @@ export async function state(cwd: string): Promise<GitState> {
     changedFiles,
     ahead: 0,
   }
+}
+
+/**
+ * Files no repository wants in a pull request, whatever its `.gitignore` says.
+ *
+ * A missing ignore rule is common in small repositories, and the cost is a
+ * binary blob in a diff the bot opened. None of these is ever a source file.
+ */
+export function isGeneratedArtifact(path: string): boolean {
+  return (
+    /(^|\/)__pycache__(\/|$)/.test(path) ||
+    /\.(pyc|pyo|class|o|a|so|dylib|dll|exe|lock\.tmp|swp|swo)$/i.test(path) ||
+    /(^|\/)(node_modules|\.venv|venv|\.gradle|\.DS_Store)(\/|$)/.test(path)
+  )
 }
 
 export class PermissionError extends Error {
@@ -131,7 +156,27 @@ export async function commitAll(cwd: string, message: string, config: BotConfig)
   const subject = message.split("\n")[0] ?? message
   const first = isBotCommit(subject) ? message : `${subject} ${SKIP_CI}${message.slice(subject.length)}`
   const full = trailer ? `${first}\n\n${trailer}` : first
-  await git(cwd, ["add", "-A"])
+  // `isGeneratedArtifact` filters what is reported; the pathspecs filter what is
+  // actually staged. Both are needed: the first keeps the summary honest, the
+  // second keeps the blob out of the commit.
+  await git(cwd, [
+    "add",
+    "-A",
+    "--",
+    ".",
+    ":!**/__pycache__/**",
+    ":!**/*.pyc",
+    ":!**/*.pyo",
+    ":!**/node_modules/**",
+    ":!**/.venv/**",
+    ":!**/venv/**",
+    ":!**/.gradle/**",
+    ":!**/*.class",
+    ":!**/*.o",
+    ":!**/*.so",
+    ":!**/*.dylib",
+    ":!**/*.dll",
+  ])
   const result = await git(cwd, ["commit", "-m", full])
   if (result.code !== 0) throw new Error(`git commit failed: ${result.stderr}`)
   const sha = await git(cwd, ["rev-parse", "HEAD"])
