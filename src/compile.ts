@@ -23,7 +23,10 @@ export interface CompiledConfig {
  *   - The bot agent is created with an explicit, narrow ruleset.
  *   - Secrets, MCP servers and plugins are wired through.
  */
-export function compileConfig(config: BotConfig, options: { mode: TaskMode; offline?: boolean } = { mode: "review" }): CompiledConfig {
+export function compileConfig(
+  config: BotConfig,
+  options: { mode: TaskMode; offline?: boolean } = { mode: "review" },
+): CompiledConfig {
   const warnings: string[] = []
   const oc: Record<string, any> = structuredClone(config.opencode ?? {})
   const botCfg = config.bot ?? {}
@@ -36,18 +39,25 @@ export function compileConfig(config: BotConfig, options: { mode: TaskMode; offl
 
   // ------------------------------------------------------- permissions rules
   const rules = buildPermissionRules(config, options.mode)
-  // Existing rules configured by the user come first so their denies win.
-  const existing: any[] = Array.isArray(oc.permissions) ? oc.permissions : []
-  oc.permissions = [...existing, ...rules]
+
+  // The ruleset is the V2 shape. User rules come first so their denies win.
+  const existingRules: any[] = Array.isArray(oc.permissions) ? oc.permissions : []
+  oc.permissions = [...existingRules, ...rules]
+  // A `permission` key belongs to V1 and V2 rejects it, so drop a leftover.
+  if ("permission" in oc) {
+    delete oc.permission
+    warnings.push("removed the V1 `permission` key; V2 uses the `permissions` ruleset.")
+  }
 
   // ---------------------------------------------------------------- the agent
   const agents: Record<string, any> = { ...(oc.agents ?? {}) }
   const agentName = "opencode-bot"
   const existingAgent = agents[agentName] ?? {}
+  const { permissions: _ignored, ...agentRest } = existingAgent
   agents[agentName] = {
     description: "Autonomous GitHub Actions agent for opencode-actions.",
     mode: "primary",
-    ...existingAgent,
+    ...agentRest,
     permissions: [
       ...(Array.isArray(existingAgent.permissions) ? existingAgent.permissions : []),
       ...rules,
@@ -71,12 +81,16 @@ export function compileConfig(config: BotConfig, options: { mode: TaskMode; offl
 
   // A CI run has nobody to answer a permission prompt; anything left as "ask"
   // is a bug in the configuration, so make it explicit instead of hanging.
-  const asks = (oc.permissions as any[]).filter((rule) => rule.effect === "ask")
+  const asks = rules.filter((rule) => rule.effect === "ask")
   for (const rule of asks) {
-    if (!isInteractiveCapable(rule)) warnings.push(`permission "${rule.action}" is "ask"; the run will reject it in CI.`)
+    warnings.push(`permission "${rule.action}" is "ask"; the run will reject it in CI.`)
   }
 
   return { content: oc, warnings, model }
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
 export type TaskMode = "review" | "issues" | "autofix" | "commands" | "describe" | "implement"
@@ -104,11 +118,6 @@ function isMcpShape(value: unknown): boolean {
   if (typeof value !== "object" || value === null) return false
   const record = value as Record<string, unknown>
   return "servers" in record || "timeout" in record
-}
-
-function isInteractiveCapable(_rule: unknown) {
-  // In CI nothing can be asked; a run that hits "ask" is rejected by the runner.
-  return false
 }
 
 /**

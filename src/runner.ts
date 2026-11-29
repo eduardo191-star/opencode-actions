@@ -199,7 +199,7 @@ export async function runOpencode(options: RunOptions): Promise<RunResult> {
   args.push("--", options.message)
   args.push(...(options.extraArgs ?? []))
 
-  const executable = options.executable ?? env.OPENCODE_BIN ?? "opencode"
+  const executable = options.executable ?? env.OPENCODE_BIN ?? "opencode2"
   const renderer = options.live ? createRenderer((env.OPENCODE_LOG_STYLE as RenderMode) ?? "github") : null
 
   const result: RunResult = {

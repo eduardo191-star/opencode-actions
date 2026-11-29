@@ -514,7 +514,7 @@ async function runWithPrompt(ctx: Context, mode: TaskMode, prompt: string, conte
   const model = typeof content.model === "string" ? content.model : undefined
 
   ctx.log(`opencode run (${mode})${model ? ` with ${model}` : ""}`)
-  const result = await runOpencode({
+  let result = await runOpencode({
     message: `${prompt}\n\nThe result file is: ${resultPath}`,
     cwd: ctx.workspace,
     config: content,
@@ -525,6 +525,10 @@ async function runWithPrompt(ctx: Context, mode: TaskMode, prompt: string, conte
     live: feature(ctx.config, "live_log"),
   })
 
+  return attachResult(result, resultPath)
+}
+
+async function attachResult(result: RunResult, resultPath: string) {
   let resultJson: unknown = null
   try {
     resultJson = await readResult(resultPath)
@@ -534,7 +538,7 @@ async function runWithPrompt(ctx: Context, mode: TaskMode, prompt: string, conte
   }
 
   if (!result.ok) {
-    ctx.log(`run failed (exit ${result.exitCode}): ${result.error ?? ""}`)
+    process.stderr.write(`[opencode-actions] run failed (exit ${result.exitCode}): ${result.error ?? ""}\n`)
   }
 
   return Object.assign(result, { resultJson })

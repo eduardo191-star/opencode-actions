@@ -250,3 +250,32 @@ test("workflow templates are valid and self-consistent", () => {
     assert.ok(file.content.includes("on:"))
   }
 })
+
+// ------------------------------------------------------------------ v2 only
+
+// OpenCode V2 rejects the V1 `permission` key and V1 rejects the V2 ruleset,
+// so the compiler must emit exactly one dialect and never both.
+test("compiled config uses the V2 permissions ruleset", () => {
+  const { content } = compileConfig(DEFAULT_CONFIG, { mode: "review" })
+  assert.ok(Array.isArray(content.permissions), "permissions must be a ruleset array")
+  assert.ok(!("permission" in content), "the V1 permission key must not be present")
+  assert.ok(Array.isArray((content.agents as any)["opencode-bot"].permissions))
+})
+
+test("a leftover V1 permission key is removed with a warning", () => {
+  const config = mergeConfig(DEFAULT_CONFIG, {
+    opencode: { permission: { edit: "allow" } } as any,
+  })
+  const { content, warnings } = compileConfig(config, { mode: "review" })
+  assert.ok(!("permission" in content))
+  assert.ok(warnings.some((w) => w.includes("V1 `permission` key")))
+})
+
+test("user rules keep priority over generated ones", () => {
+  const config = mergeConfig(DEFAULT_CONFIG, {
+    opencode: { permissions: [{ action: "edit", resource: "**", effect: "deny" }] } as any,
+  })
+  const { content } = compileConfig(config, { mode: "review" })
+  const rules = content.permissions as any[]
+  assert.equal(rules[0].resource, "**", "the user rule stays first")
+})

@@ -67,7 +67,13 @@ async function main() {
 
   if (options.mode === "config") {
     const compiled = compileConfig(config, { mode: "review" })
-    process.stdout.write(JSON.stringify({ config, compiled: compiled.content, sources, warnings: compiled.warnings }, null, 2))
+    process.stdout.write(
+      JSON.stringify(
+        { config, compiled: compiled.content, sources, warnings: compiled.warnings },
+        null,
+        2,
+      ),
+    )
     return
   }
 

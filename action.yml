@@ -86,6 +86,10 @@ inputs:
     description: "Exact npm version of the bot to install. Defaults to latest."
     required: false
     default: "latest"
+  opencode-version:
+    description: "OpenCode CLI version or 'stable'. The bot requires V2."
+    required: false
+    default: "stable"
 
 outputs:
   result:
@@ -102,16 +106,21 @@ outputs:
 runs:
   using: "composite"
   steps:
-    - name: Install OpenCode CLI
+    - name: Install OpenCode V2
+      shell: bash
+      env:
+        OPENCODE_CHANNEL: ${{ inputs.opencode-version }}
+      run: bash "${{ github.action_path }}/scripts/install-opencode.sh"
+
+    - name: Verify the runtime is V2
       shell: bash
       run: |
         set -euo pipefail
-        if ! command -v opencode >/dev/null 2>&1; then
-          curl -fsSL https://opencode.ai/install | bash
-          echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-        fi
-        "$HOME/.opencode/bin/opencode" --version 2>/dev/null || opencode --version
+        echo "opencode2: $("${OPENCODE_BIN}" --version)"
+        # Guard against a silently wrong install: the generated configuration
+        # uses the V2 permissions ruleset, which a V1 runtime rejects.
+        "${OPENCODE_BIN}" --version | grep -Eq 'v?2\.' \
+          || { echo "::error::expected OpenCode V2, got $("${OPENCODE_BIN}" --version)"; exit 1; }
 
     - name: Install the bot package
       shell: bash
@@ -225,6 +234,7 @@ runs:
         OPENCODE_ACTIONS_CONFIG_TOKEN: ${{ inputs.config-token }}
         OPENCODE_BOT_MODEL: ${{ inputs.model }}
         OPENCODE_ACTIONS_EVENT: ${{ inputs.event }}
+        OPENCODE_BIN: ${{ env.OPENCODE_BIN }}
         INPUT_CONFIG: ${{ inputs.config }}
         INPUT_MODE: ${{ inputs.mode }}
         INPUT_PR: ${{ inputs.pr }}
@@ -234,6 +244,8 @@ runs:
         INPUT_SUMMARY: ${{ inputs.summary }}
         INPUT_DRY_RUN: ${{ inputs.dry-run }}
         OPENCODE_LOG_STYLE: github
+        # The configuration uses the V2 permissions ruleset; there is no V1 path.
+        OPENCODE_CONFIG_PROTOCOL: v2
       run: |
         set -euo pipefail
 
