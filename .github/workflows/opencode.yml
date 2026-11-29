@@ -64,7 +64,7 @@ jobs:
           # Pinned, not a floating tag. npm's CDN served the previous release
           # minutes after a publish, so a fix already on npm was not the one
           # that ran.
-          version: 0.2.8
+          version: 0.2.14
           github-token: ${{ secrets.GITHUB_TOKEN }}
           # Empty for a manual run: GitHub's own event file describes the
           # dispatch, not the event being handled, and the CLI says so.
