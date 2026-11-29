@@ -244,6 +244,68 @@ ${common}
 `,
     },
     {
+      path: ".github/workflows/opencode-commits.yml",
+      content: `name: OpenCode Commits
+on:
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  commits:
+    if: github.event.deleted == false
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: eduardo191-star/opencode-actions@${actionRef}
+        with:
+          event: push
+          github-token: \${{ secrets.GITHUB_TOKEN }}
+${common}
+        env:
+          FREEPI_JWT: \${{ secrets.FREEPI_JWT }}
+`,
+    },
+    {
+      path: ".github/workflows/opencode-comments.yml",
+      content: `name: OpenCode Comments
+on:
+  pull_request_review_comment:
+    types: [created]
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+${watchdog}
+jobs:
+  comment:
+    if: |
+      contains(github.event.comment.body, '/bot') ||
+      contains(github.event.comment.body, '/oc') ||
+      contains(github.event.comment.body, '@opencode')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: \${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - uses: eduardo191-star/opencode-actions@${actionRef}
+        with:
+          event: pull_request_review_comment
+          github-token: \${{ secrets.GITHUB_TOKEN }}
+${common}
+        env:
+          FREEPI_JWT: \${{ secrets.FREEPI_JWT }}
+`,
+    },
+    {
       path: ".github/workflows/opencode-issues.yml",
       content: `name: OpenCode Issues
 on:

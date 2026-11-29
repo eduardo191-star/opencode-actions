@@ -57,7 +57,7 @@ export function verdictLine(verdict: ReviewResult["verdict"]) {
   }
 }
 
-export function reviewSummaryBody(config: BotConfig, review: ReviewResult, meta: { model?: string; cost?: number }) {
+export function reviewSummaryBody(config: BotConfig, review: ReviewResult, meta: { model?: string; cost?: number; durationMs?: number }) {
   const counts = new Map<Severity, number>()
   for (const finding of review.findings) counts.set(finding.severity, (counts.get(finding.severity) ?? 0) + 1)
   const parts: string[] = []

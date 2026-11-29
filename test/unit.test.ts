@@ -7,6 +7,8 @@ import { compileConfig, buildPermissionRules } from "../dist/compile.js"
 import { buildInlineComments, rightSideLines, matchGlob, tail } from "../dist/actions.js"
 import { assertWorkflowWrites, assertBranchWrites, PermissionError } from "../dist/git.js"
 import { detectStack, workflowTemplates } from "../dist/detect.js"
+import { reviewThreadPrompt, wantsFix } from "../dist/review-thread.js"
+import { botMentioned } from "../dist/actions.js"
 
 // A configuration file is user input: a parse bug silently changes bot behaviour,
 // so the parser gets real fixtures rather than round-trip assertions.
@@ -278,4 +280,39 @@ test("user rules keep priority over generated ones", () => {
   const { content } = compileConfig(config, { mode: "review" })
   const rules = content.permissions as any[]
   assert.equal(rules[0].resource, "**", "the user rule stays first")
+})
+
+// ------------------------------------------------------- review comments
+
+// Copilot's most used interaction is a comment on a diff line. The prompt must
+// pin the model to the hunk, or it answers about a different revision.
+test("review thread prompt includes the hunk, file and line", () => {
+  const prompt = reviewThreadPrompt({
+    github: {} as any,
+    repo: { owner: "o", repo: "r" },
+    path: "src/a.ts",
+    line: 42,
+    diffHunk: "@@ -40,3 +40,4 @@\n const x = 1\n+const y = 2",
+    body: "this leaks the handle",
+    author: "dev",
+    pullNumber: 7,
+    commentId: 1,
+  })
+  assert.ok(prompt.includes("src/a.ts"))
+  assert.ok(prompt.includes("42"))
+  assert.ok(prompt.includes("@@ -40,3 +40,4 @@"))
+  assert.ok(prompt.includes("this leaks the handle"))
+})
+
+test("wantsFix detects a requested change", () => {
+  assert.equal(wantsFix("/bot fix"), true)
+  assert.equal(wantsFix("please fix this"), true)
+  assert.equal(wantsFix("apply the suggestion"), true)
+  assert.equal(wantsFix("why is this here?"), false)
+})
+
+test("botMentioned only matches the configured name or prefix", () => {
+  assert.equal(botMentioned("@opencode what is this?", DEFAULT_CONFIG), true)
+  assert.equal(botMentioned("/bot explain", DEFAULT_CONFIG), true)
+  assert.equal(botMentioned("looks fine to me", DEFAULT_CONFIG), false)
 })

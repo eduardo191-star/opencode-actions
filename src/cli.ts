@@ -201,7 +201,7 @@ function usage() {
 Usage:
   opencode-actions --event <event> [flags]
 
- issue_comment | issue_comment | workflow_run | push | workflow_dispatch
+  pull_request, pull_request_review_comment, issue_comment, issues, workflow_run, push, workflow_dispatch
 
 Flags:
   --payload <file>       Event payload (default: $GITHUB_EVENT_PATH)

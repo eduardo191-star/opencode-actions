@@ -28,6 +28,7 @@ import {
 } from "./format.js"
 import { assertBranchWrites, assertWorkflowWrites, commitAll, git, push, state } from "./git.js"
 import { helpText, canRun, type ActorContext } from "./commands.js"
+import { reviewThreadPrompt, replyToReviewThread, threadContext, wantsFix } from "./review-thread.js"
 
 export interface Context {
   github: GitHub
@@ -593,6 +594,139 @@ async function listRootFiles(ctx: Context) {
   }
 }
 
+// ------------------------------------------------------- review comments
+
+/**
+ * Answer a comment left on a specific line of a pull request.
+ *
+ * This is the interaction Copilot users reach for most: a comment on a diff
+ * line, answered where it was written. The payload already carries the file,
+ * the line and the hunk, so no checkout reconstruction is needed.
+ */
+export async function handleReviewComment(ctx: Context, payload: any) {
+  const { github, repo, config } = ctx
+  const comment = payload.comment
+  const pullNumber = payload.pull_request.number
+
+  // Never answer the bot's own reply, or a thread would grow by itself.
+  const self = (process.env.GITHUB_ACTOR ?? "github-actions[bot]").toLowerCase()
+  if (String(comment.user?.login ?? "").toLowerCase() === self) return { skipped: true, reason: "own comment" }
+
+  const invocation = parseCommandBody(config, comment.body ?? "")
+  const fix = wantsFix(comment.body ?? "")
+  if (!invocation && !fix && !botMentioned(comment.body ?? "", config)) {
+    // A plain comment on a line is not necessarily addressed to the bot.
+    return { skipped: true, reason: "not addressed to the bot" }
+  }
+
+  if (permission(config, "comment") !== "allow") return { rejected: "comment permission denied" }
+
+  const thread = await threadContext({
+    github,
+    repo,
+    pullNumber,
+    commentId: comment.id,
+    inReplyToId: comment.in_reply_to_id,
+  }).catch(() => "")
+
+  const compiled = compileConfig(config, { mode: fix ? "commands" : "review" })
+  const prompt = reviewThreadPrompt({
+    github,
+    repo,
+    path: comment.path,
+    line: comment.line ?? comment.original_line ?? 0,
+    diffHunk: comment.diff_hunk ?? "",
+    body: comment.body ?? "",
+    threadBody: thread,
+    author: comment.user.login,
+    pullNumber,
+    commentId: comment.id,
+  })
+
+  const result = await runWithPrompt(ctx, fix ? "commands" : "review", prompt, compiled.content)
+
+  let pushed = null
+  if (fix) {
+    pushed = await pushChanges(ctx, compiled.content, {
+      branch: payload.pull_request.head.ref,
+      openPr: false,
+      base: payload.pull_request.base.ref,
+      title: `fix: address review comment on ${comment.path}`,
+      body: `Addresses the review comment on \`${comment.path}:${comment.line ?? "?"}\`.`,
+    })
+  }
+
+  const body = pushed
+    ? `${result.text.trim()}
+
+---
+Pushed as a commit on \`${payload.pull_request.head.ref}\`.`
+    : result.text.trim() || "I could not produce an answer for this comment."
+
+  await replyToReviewThread({ github, repo, pullNumber, commentId: comment.id, body })
+  ctx.log(`replied to review comment ${comment.id}${pushed ? " and pushed a fix" : ""}`)
+  return { replied: true, fixed: Boolean(pushed) }
+}
+
+/** True when the comment names the bot, e.g. "@opencode" or "/bot". */
+export function botMentioned(body: string, config: BotConfig) {
+  const name = (bot(config).name ?? "opencode").toLowerCase()
+  const prefix = (bot(config).commands?.prefix ?? "/bot").toLowerCase()
+  const lower = body.toLowerCase()
+  return lower.includes(`@${name}`) || lower.includes(prefix)
+}
+
+// ------------------------------------------------------------- push review
+
+/**
+ * Review a push directly on the commits.
+ *
+ * `commit_review` exists for repositories where changes do not always come
+ * through a pull request: a direct push still gets a review posted as a commit
+ * comment, with the same finding schema and the same suggestion blocks.
+ */
+export async function reviewPush(ctx: Context, payload: any) {
+  const { github, repo, config } = ctx
+  const before = payload.before
+  const after = payload.after
+  if (!after || /^0+$/.test(after)) return { skipped: true, reason: "branch deleted" }
+
+  const base = after === before ? `${after}^` : before
+  const comparison = await github.compare(repo, base, after).catch(() => null)
+  if (!comparison?.files?.length) return { skipped: true, reason: "no changed files" }
+
+  const files = comparison.files.slice(0, 100)
+  const compiled = compileConfig(config, { mode: "review" })
+  const prompt = reviewPrompt({
+    config,
+    repo: `${repo.owner}/${repo.repo}`,
+    prNumber: 0,
+    title: comparison.commits?.[0]?.commit?.message?.split("\n")[0] ?? "direct push",
+    author: payload.pusher?.name ?? "unknown",
+    base,
+    head: after,
+    filesSummary: filesSummary(files),
+    diffDigest: diffDigest(files, (bot(config).review?.max_diff_kb ?? 256) * 1024),
+    facts: repoFacts(await listRootFiles(ctx)),
+    extraInstructions: bot(config).review?.instructions,
+  })
+
+  const result = await runWithPrompt(ctx, "review", prompt, compiled.content)
+  const review = parseReview(result, ctx)
+  if (!review.findings.length) return { reviewed: true, findings: 0 }
+
+  const body = reviewSummaryBody(config, review, {
+    model: compiled.model,
+    cost: result.cost,
+    durationMs: result.durationMs,
+  })
+  if (permission(config, "comment") === "allow") {
+    // A commit comment has its own endpoint; the issues endpoint wants a number.
+    await github.post(`/repos/${repo.owner}/${repo.repo}/commits/${after}/comments`, { body })
+  }
+  return { reviewed: true, findings: review.findings.length }
+}
+
 // ------------------------------------------------------------------- dispatch
 
 export type EventName =
@@ -628,13 +762,20 @@ export async function dispatch(ctx: Context, event: EventName, payload: any) {
       if (!["opened", "reopened"].includes(payload.action)) return { skipped: true }
       return handleIssue(ctx, payload.issue.number, "triage")
     }
+    case "pull_request_review_comment": {
+      if (payload.action !== "created") return { skipped: true }
+      if (!feature(ctx.config, "review_comments")) return { skipped: true }
+      return handleReviewComment(ctx, payload)
+    }
     case "workflow_run": {
       if (payload.action !== "completed") return { skipped: true }
       return handleWorkflowFailure(ctx, payload.workflow_run.id)
     }
     case "push": {
       if (!feature(ctx.config, "commit_review")) return { skipped: true }
-      return { skipped: true, reason: "commit_review is not implemented for push payloads yet" }
+      // A push with no commits (a tag or a branch delete) has nothing to review.
+      if (!payload.commits?.length) return { skipped: true, reason: "no commits in the push" }
+      return reviewPush(ctx, payload)
     }
     case "workflow_dispatch": {
       const command = payload.inputs?.command ?? "review"
