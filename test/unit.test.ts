@@ -6,6 +6,7 @@ import { parseInvocation, canRun } from "../dist/commands.js"
 import { compileConfig, buildPermissionRules } from "../dist/compile.js"
 import { buildInlineComments, rightSideLines, matchGlob, tail } from "../dist/actions.js"
 import { assertWorkflowWrites, assertBranchWrites, PermissionError } from "../dist/git.js"
+import { detectStack, workflowTemplates } from "../dist/detect.js"
 
 // A configuration file is user input: a parse bug silently changes bot behaviour,
 // so the parser gets real fixtures rather than round-trip assertions.
@@ -208,4 +209,44 @@ test("tail keeps the end of a long log and strips ANSI codes", () => {
   assert.ok(result.endsWith("END"))
   assert.ok(!result.includes("\u001b["))
   assert.ok(result.length < 200)
+})
+
+// ------------------------------------------------------------------ detect
+
+// Without detection the bot would assume Node everywhere. These fixtures are
+// real root file sets from the projects it must run in.
+test("detects the stack from root files", () => {
+  const node = detectStack(["package.json", "bun.lock", "tsconfig.json"])
+  assert.equal(node.language, "typescript/javascript")
+  assert.equal(node.packageManager, "bun")
+  assert.equal(node.testCommand, "bun run test")
+
+  const rust = detectStack(["Cargo.toml", "Cargo.lock", "src"])
+  assert.equal(rust.language, "rust")
+  assert.equal(rust.testCommand, "cargo test")
+
+  const python = detectStack(["pyproject.toml", "uv.lock"])
+  assert.equal(python.language, "python")
+  assert.equal(python.testCommand, "uv run pytest")
+
+  const go = detectStack(["go.mod", "main.go"])
+  assert.equal(go.language, "go")
+  assert.equal(go.testCommand, "go test ./...")
+})
+
+test("falls back to unknown for an unrecognised repository", () => {
+  assert.equal(detectStack(["LICENSE", "NOTES"]).language, "unknown")
+})
+
+test("workflow templates are valid and self-consistent", () => {
+  const files = workflowTemplates({ configRepo: "owner/config", model: "free-pi/x" })
+  assert.equal(files.length, 3)
+  for (const file of files) {
+    assert.ok(file.path.startsWith(".github/workflows/"))
+    assert.ok(file.content.includes("uses: eduardo191-star/opencode-actions@"))
+    assert.ok(file.content.includes("config-repo: owner/config"))
+    assert.ok(!file.content.includes("undefined"))
+    // Every workflow must be triggered by something, or it never runs.
+    assert.ok(file.content.includes("on:"))
+  }
 })

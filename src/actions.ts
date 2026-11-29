@@ -598,6 +598,7 @@ export type EventName =
   | "workflow_run"
   | "push"
   | "workflow_dispatch"
+  | "issues"
 
 /** Route a decoded GitHub event to the matching handler. */
 export async function dispatch(ctx: Context, event: EventName, payload: any) {
@@ -618,6 +619,10 @@ export async function dispatch(ctx: Context, event: EventName, payload: any) {
         permission: null,
         teams: [],
       })
+    }
+    case "issues": {
+      if (!["opened", "reopened"].includes(payload.action)) return { skipped: true }
+      return handleIssue(ctx, payload.issue.number, "triage")
     }
     case "workflow_run": {
       if (payload.action !== "completed") return { skipped: true }

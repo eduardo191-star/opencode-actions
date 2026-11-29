@@ -76,6 +76,23 @@ async function main() {
     return
   }
 
+  if (options.mode === "detect") {
+    const { detect } = await import("./detect.js")
+    const found = await detect(github, repo)
+    process.stdout.write(JSON.stringify(found, null, 2) + "\n")
+    return
+  }
+
+  if (options.mode === "plan") {
+    const { workflowTemplates, detect } = await import("./detect.js")
+    const found = await detect(github, repo)
+    process.stdout.write(JSON.stringify({ stack: found.stack, workflows: workflowTemplates({
+      configRepo: options.configRepo ?? process.env.OPENCODE_ACTIONS_CONFIG_REPO ?? "",
+      model: typeof config.opencode?.model === "string" ? config.opencode.model : undefined,
+    }) }, null, 2) + "\n")
+    return
+  }
+
   if (options.event === "run") {
     process.stdout.write(helpText(config) + "\n")
     return
@@ -178,7 +195,7 @@ function usage() {
 Usage:
   opencode-actions --event <event> [flags]
 
-Events: pull_request | issue_comment | workflow_run | push | workflow_dispatch
+ issue_comment | issue_comment | workflow_run | push | workflow_dispatch
 
 Flags:
   --payload <file>       Event payload (default: $GITHUB_EVENT_PATH)

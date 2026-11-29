@@ -232,15 +232,61 @@ When `config-repo` is **private**, pass `config-token` with a token that can rea
 
 ## Install
 
-```bash
-npm install -g @eduardo191labs/opencode-actions
+### One repository
+
+```yaml
+- uses: eduardo191-star/opencode-actions@v1
+  with:
+    github-token: ${{ secrets.GITHUB_TOKEN }}
+    config-repo: my-org/bot-config
 ```
 
-The package ships three entry points:
+### Every repository of an account
 
-- `opencode-actions` — the CLI the action runs.
-- `opencode-actions-mcp` — the MCP server exposing GitHub tools to the agent.
-- `schemas/opencode-actions.schema.json` — editor validation for your config repo.
+The installer detects the stack in each repository (Node, Rust, Go, Python, JVM,
+Ruby, PHP, C/C++, .NET, Swift, Dart), skips archived, disabled and forked ones, and
+writes three narrow workflows that only touch files it owns. Re-running is safe: a
+workflow file without the bot marker is never overwritten.
+
+```bash
+# Preview
+opencode-actions-install --owner my-login --config-repo my-org/bot-config --dry-run
+
+# Install
+opencode-actions-install --owner my-login --config-repo my-org/bot-config
+
+# One repository only
+opencode-actions-install --owner my-login --repo my-project --config-repo my-org/bot-config
+
+# An organisation
+opencode-actions-install --owner org:my-org --config-repo my-org/bot-config
+```
+
+For a repository that already has workflows with the same names, the installer
+leaves them alone and reports them. Use `--exclude name` (repeatable) to skip a
+repository entirely.
+
+The same thing runs from Actions, which is what the `Install` workflow does:
+
+```yaml
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run: { type: boolean, default: true }
+```
+
+It needs `OPENCODE_INSTALL_TOKEN`, a fine-grained token with **Administration:
+write** on the target repositories, because writing workflows and secrets through
+the API requires it. `GITHUB_TOKEN` cannot install into other repositories.
+
+### Detecting a repository
+
+```bash
+opencode-actions --mode detect      # stack, workflows, install state
+opencode-actions --mode plan        # the workflows that would be written
+opencode-actions --mode config      # the compiled OpenCode configuration
+opencode-actions --mode capabilities # what the bot may do on GitHub
+```
 
 ## Commands
 

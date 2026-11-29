@@ -46,11 +46,13 @@ const UPSTREAM_KEYS = [
 ]
 
 const source = process.env.OPENCODE_SCHEMA_SRC
-let keys = UPSTREAM_KEYS
+let keys = [...UPSTREAM_KEYS].sort()
 if (source && existsSync(source)) {
   const found = [...readFileSync(source, "utf8").matchAll(/^ {2}([a-z_$]+):/gm)].map((match) => match[1])
   const known = found.filter((key) => !["identifier", "info", "path", "schema", "type"].includes(key))
-  if (known.length > UPSTREAM_KEYS.length) keys = [...new Set([...UPSTREAM_KEYS, ...known])].sort()
+  // Order is always sorted so regenerating with or without an OpenCode
+  // checkout produces byte-identical output, and CI can diff it.
+  keys = [...new Set([...UPSTREAM_KEYS, ...known])].sort()
 }
 
 const severity = ["info", "low", "medium", "high", "critical"]

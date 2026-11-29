@@ -21,7 +21,8 @@
   ],
   "bin": {
     "opencode-actions": "./dist/cli.js",
-    "opencode-actions-mcp": "./dist/mcp-server.js"
+    "opencode-actions-mcp": "./dist/mcp-server.js",
+    "opencode-actions-install": "./dist/install.js"
   },
   "exports": {
     ".": {
@@ -50,6 +51,9 @@
   },
   "devDependencies": {
     "@types/node": "^22.20.7",
-    "typescript": "^5.9.3"
-  }
+    "typescript": "^5.9.3",
+    "sodium-native": "^4.3.0"
+  },
+  "dependencies": {},
+  "optionalDependencies": {}
 }

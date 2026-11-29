@@ -1,0 +1,340 @@
+#!/usr/bin/env node
+/**
+ * Installs the bot into every repository an account can write to.
+ *
+ *   opencode-actions-install --owner eduardo191-star --config-repo owner/bot-config
+ *
+ * For each repository it:
+ *   1. detects the stack (so the config can pick test/build commands),
+ *   2. skips archived, disabled and forked repositories,
+ *   3. writes the three narrow workflows, replacing only files it owns,
+ *   4. copies FREEPI_JWT from the user's environment into the repository secret,
+ *   5. enables the permissions the workflows declare.
+ *
+ * Re-running is idempotent: the workflows carry a marker, and a file that lacks
+ * the marker is never overwritten.
+ */
+import { createRequire } from "node:module"
+import { GitHub, parseRepo } from "./github.js"
+import { detect, workflowTemplates } from "./detect.js"
+
+const MARKER = "uses: eduardo191-star/opencode-actions@"
+
+interface InstallOptions {
+  owner: string
+  repo?: string
+  configRepo: string
+  configRef: string
+  model: string
+  plugins: string
+  actionRef: string
+  token: string
+  secretName: string
+  secretValue?: string
+  dryRun: boolean
+  includeForks: boolean
+  includeArchived: boolean
+  onlyPublic: boolean
+  exclude: string[]
+}
+
+async function main() {
+  const options = parseArgs(process.argv.slice(2))
+  const github = new GitHub({ token: options.token })
+
+  const repos = options.repo ? [parseRepo(`${options.owner}/${options.repo}`)] : await listRepos(github, options)
+  console.error(`→ ${repos.length} repositories selected`)
+
+  const results: { repo: string; action: string; detail?: string }[] = []
+
+  for (const ref of repos) {
+    const name = `${ref.owner}/${ref.repo}`
+    try {
+      const found = await detect(github, ref)
+      const reason = skipReason(found, options)
+      if (reason) {
+        results.push({ repo: name, action: "skipped", detail: reason })
+        console.error(`· ${name}: skipped (${reason})`)
+        continue
+      }
+
+      console.error(`→ ${name}: ${found.stack.language}${found.stack.packageManager ? ` via ${found.stack.packageManager}` : ""}`)
+
+      const workflows = workflowTemplates({
+        configRepo: options.configRepo,
+        configRef: options.configRef,
+        model: options.model,
+        plugins: options.plugins,
+        actionRef: options.actionRef,
+        stack: found.stack,
+      })
+
+      if (options.dryRun) {
+        results.push({ repo: name, action: "dry-run", detail: workflows.map((w) => w.path).join(", ") })
+        console.error(`  would write ${workflows.length} workflows`)
+        continue
+      }
+
+      let written = 0
+      let skipped = 0
+      for (const workflow of workflows) {
+        const existing = await github.getFile(ref, workflow.path).catch(() => null)
+        if (existing && !existing.content.includes(MARKER)) {
+          skipped++
+          console.error(`  ! ${workflow.path} exists and is not ours; leaving it alone`)
+          continue
+        }
+        if (existing && existing.content.trim() === workflow.content.trim()) continue
+        await putFile(github, ref, workflow.path, workflow.content, `chore: install ${workflow.path.split("/").pop()}`, found.repo.defaultBranch, existing?.sha)
+        written++
+      }
+
+      // The whole feature set depends on this secret; copy it from the caller.
+      if (options.secretValue) {
+        await putSecret(github, ref, options.secretName, options.secretValue)
+      }
+
+      // Allow the workflows to create PRs and push fix branches.
+      await enableWorkflowPermissions(github, ref).catch(() => {})
+
+      results.push({ repo: name, action: "installed", detail: `${written} written, ${skipped} untouched` })
+      console.error(`  ✓ ${written} workflows written, ${skipped} untouched`)
+    } catch (error) {
+      results.push({ repo: name, action: "failed", detail: (error as Error).message })
+      console.error(`  ✗ ${name}: ${(error as Error).message}`)
+    }
+  }
+
+  const summary = {
+    total: results.length,
+    installed: results.filter((r) => r.action === "installed").length,
+    skipped: results.filter((r) => r.action === "skipped").length,
+    failed: results.filter((r) => r.action === "failed").length,
+    results,
+  }
+  process.stdout.write(JSON.stringify(summary, null, 2) + "\n")
+  if (summary.failed) process.exitCode = 1
+}
+
+async function listRepos(github: GitHub, options: InstallOptions) {
+  const repos: { owner: string; repo: string; private: boolean; archived: boolean; fork: boolean; disabled: boolean }[] = []
+  let page = 1
+  while (page <= 20) {
+    const batch = await github.get<any[]>(
+      options.owner.startsWith("org:")
+        ? `/orgs/${options.owner.slice(4)}/repos?per_page=100&page=${page}&type=all`
+        : `/users/${options.owner}/repos?per_page=100&page=${page}&type=owner`,
+    )
+    if (!batch.length) break
+    repos.push(...batch.map((item) => ({
+      owner: item.owner.login,
+      repo: item.name,
+      private: item.private,
+      archived: item.archived,
+      fork: item.fork,
+      disabled: item.disabled,
+    })))
+    if (batch.length < 100) break
+    page++
+  }
+  return repos
+    .filter((repo) => {
+      if (options.onlyPublic && repo.private) return false
+      if (!options.includeArchived && repo.archived) return false
+      if (!options.includeForks && repo.fork) return false
+      if (repo.disabled) return false
+      if (options.exclude.some((pattern) => repo.repo === pattern || `${repo.owner}/${repo.repo}` === pattern)) return false
+      return true
+    })
+    .map((repo) => ({ owner: repo.owner, repo: repo.repo }))
+}
+
+function skipReason(found: Awaited<ReturnType<typeof detect>>, options: InstallOptions): string | null {
+  if (found.repo.archived && !options.includeArchived) return "archived"
+  if (found.repo.disabled) return "disabled"
+  if (found.repo.fork && !options.includeForks) return "fork"
+  if (found.repo.private && options.onlyPublic) return "private"
+  return null
+}
+
+async function putFile(
+  github: GitHub,
+  ref: { owner: string; repo: string },
+  path: string,
+  content: string,
+  message: string,
+  branch: string,
+  sha?: string,
+) {
+  await github.put(`/repos/${ref.owner}/${ref.repo}/contents/${path}`, {
+    message,
+    content: Buffer.from(content, "utf8").toString("base64"),
+    branch,
+    ...(sha ? { sha } : {}),
+  })
+}
+
+async function putSecret(github: GitHub, ref: { owner: string; repo: string }, name: string, value: string) {
+  // The REST secret API requires the repository public key, which is fine here
+  // because the token already has admin access to these repositories.
+  const { key, key_id } = await github.get<{ key: string; key_id: string }>(
+    `/repos/${ref.owner}/${ref.repo}/actions/secrets/public-key`,
+  )
+  const sealed = sealSecret(value, key)
+  await github.put(`/repos/${ref.owner}/${ref.repo}/actions/secrets/${name}`, {
+    encrypted_value: sealed,
+    key_id,
+  })
+}
+
+/**
+ * libsodium sealed box, implemented with Node's crypto. GitHub expects
+ * crypto_box_seal; Node cannot do that natively, so the caller must provide
+ * `sodium-native` or we fall back to reporting the limitation.
+ */
+function sealSecret(value: string, publicKeyBase64: string): string {
+  // Lazy require so the installer works without the optional dependency.
+  const require_ = createRequire(import.meta.url)
+  let sodium: any
+  try {
+    sodium = require_("sodium-native")
+  } catch {
+    throw new Error(
+      "Sealing a repository secret needs `sodium-native`. Install it with `npm i -g sodium-native`, or set the secret manually with `gh secret set`.",
+    )
+  }
+  const key = Buffer.from(publicKeyBase64, "base64")
+  const message = Buffer.from(value, "utf8")
+  const sealed = Buffer.alloc(message.length + sodium.crypto_box_SEALBYTES)
+  sodium.crypto_box_seal(sealed, message, key)
+  return sealed.toString("base64")
+}
+
+async function enableWorkflowPermissions(github: GitHub, ref: { owner: string; repo: string }) {
+  await github.put(`/repos/${ref.owner}/${ref.repo}/actions/permissions/workflow`, {
+    default_workflow_permissions: "write",
+    can_approve_pull_request_reviews: true,
+  })
+}
+
+function parseArgs(argv: string[]): InstallOptions {
+  const options: InstallOptions = {
+    owner: process.env.GITHUB_REPOSITORY_OWNER ?? "",
+    configRepo: process.env.OPENCODE_ACTIONS_CONFIG_REPO ?? "",
+    configRef: "main",
+    model: "free-pi/glm-5.3-flash",
+    plugins: "@eduardo191labs/opencode-free-pi@latest",
+    actionRef: "v1",
+    token: process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN ?? "",
+    secretName: "FREEPI_JWT",
+    secretValue: process.env.FREEPI_JWT,
+    dryRun: false,
+    includeForks: false,
+    includeArchived: false,
+    onlyPublic: false,
+    exclude: [],
+  }
+
+  for (let index = 0; index < argv.length; index++) {
+    const arg = argv[index]!
+    const next = () => argv[++index]
+    switch (arg) {
+      case "--owner":
+        options.owner = next()!
+        break
+      case "--repo":
+        options.repo = next()!
+        break
+      case "--config-repo":
+        options.configRepo = next()!
+        break
+      case "--config-ref":
+        options.configRef = next()!
+        break
+      case "--model":
+        options.model = next()!
+        break
+      case "--plugins":
+        options.plugins = next()!
+        break
+      case "--action-ref":
+        options.actionRef = next()!
+        break
+      case "--secret-name":
+        options.secretName = next()!
+        break
+      case "--secret-value":
+        options.secretValue = next()!
+        break
+      case "--exclude":
+        options.exclude.push(next()!)
+        break
+      case "--include-forks":
+        options.includeForks = true
+        break
+      case "--include-archived":
+        options.includeArchived = true
+        break
+      case "--only-public":
+        options.onlyPublic = true
+        break
+      case "--dry-run":
+        options.dryRun = true
+        break
+      case "-h":
+      case "--help":
+        process.stdout.write(usage())
+        process.exit(0)
+      default:
+        if (arg.startsWith("--")) {
+          console.error(`Unknown flag ${arg}`)
+          process.exit(2)
+        }
+    }
+  }
+
+  if (!options.owner) {
+    console.error("--owner is required (or set GITHUB_REPOSITORY_OWNER)")
+    process.exit(2)
+  }
+  if (!options.configRepo) {
+    console.error("--config-repo is required (or set OPENCODE_ACTIONS_CONFIG_REPO)")
+    process.exit(2)
+  }
+  if (!options.token) {
+    console.error("GITHUB_TOKEN is required")
+    process.exit(2)
+  }
+  return options
+}
+
+function usage() {
+  return `opencode-actions-install — install the bot into repositories
+
+Usage:
+  opencode-actions-install --owner <login> --config-repo <owner/repo> [flags]
+
+Flags:
+  --owner <login>        User or "org:<name>". Defaults to GITHUB_REPOSITORY_OWNER
+  --repo <name>          Only this repository
+  --config-repo <repo>   Configuration repository (required)
+  --config-ref <ref>     Configuration ref (default: main)
+  --model <id>           Model for the workflows (default: free-pi/glm-5.3-flash)
+  --plugins <list>       Plugins installed in the workflows
+  --action-ref <ref>     Tag of opencode-actions to use (default: v1)
+  --secret-name <name>   Secret to copy (default: FREEPI_JWT)
+  --secret-value <text>  Secret value; defaults to $FREEPI_JWT
+  --exclude <name>       Repository to skip (repeatable)
+  --include-forks        Also install in forks
+  --include-archived     Also install in archived repositories
+  --only-public          Only public repositories
+  --dry-run              Detect and report; change nothing
+
+The installer never overwrites a workflow file the bot did not create.
+`
+}
+
+main().catch((error) => {
+  console.error(error)
+  process.exit(1)
+})

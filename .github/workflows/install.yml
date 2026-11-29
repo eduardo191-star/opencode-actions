@@ -1,0 +1,108 @@
+name: Install
+
+on:
+  workflow_dispatch:
+    inputs:
+      owner:
+        description: "Account or org:<name> to install into. Empty uses the repository owner."
+        required: false
+        default: ""
+      repo:
+        description: "Only this repository, for a single install."
+        required: false
+        default: ""
+      exclude:
+        description: "Comma-separated repositories to skip."
+        required: false
+        default: "opencode-bot-config"
+      dry_run:
+        description: "Detect and report without changing anything."
+        type: boolean
+        default: false
+      only_public:
+        description: "Only public repositories."
+        type: boolean
+        default: false
+      include_forks:
+        description: "Also install in forks."
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: install
+  cancel-in-progress: false
+
+jobs:
+  install:
+    name: Install the bot into repositories
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci && npm run build
+
+      - name: Install
+        id: install
+        env:
+          # A fine-grained token with administration:write on the target
+          # repositories is required to write workflows and secrets.
+          GITHUB_TOKEN: ${{ secrets.OPENCODE_INSTALL_TOKEN }}
+          FREEPI_JWT: ${{ secrets.FREEPI_JWT }}
+          INPUT_OWNER: ${{ inputs.owner }}
+          INPUT_REPO: ${{ inputs.repo }}
+          INPUT_EXCLUDE: ${{ inputs.exclude }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_ONLY_PUBLIC: ${{ inputs.only_public }}
+          INPUT_INCLUDE_FORKS: ${{ inputs.include_forks }}
+        run: |
+          set -euo pipefail
+          OWNER="${INPUT_OWNER:-${GITHUB_REPOSITORY_OWNER}}"
+
+          ARGS=(--owner "$OWNER" --config-repo "${GITHUB_REPOSITORY_OWNER}/opencode-bot-config")
+          if [ -n "${INPUT_REPO:-}" ]; then ARGS+=(--repo "$INPUT_REPO"); fi
+          if [ -n "${INPUT_EXCLUDE:-}" ]; then
+            IFS=',' read -ra NAMES <<< "$INPUT_EXCLUDE"
+            for name in "${NAMES[@]}"; do
+              name="$(echo "$name" | xargs)"
+              [ -n "$name" ] && ARGS+=(--exclude "$name")
+            done
+          fi
+          if [ "${INPUT_DRY_RUN:-false}" = "true" ]; then ARGS+=(--dry-run); fi
+          if [ "${INPUT_ONLY_PUBLIC:-false}" = "true" ]; then ARGS+=(--only-public); fi
+          if [ "${INPUT_INCLUDE_FORKS:-false}" = "true" ]; then ARGS+=(--include-forks); fi
+
+          set +e
+          node dist/install.js "${ARGS[@]}" > install.json
+          STATUS=$?
+          set -e
+
+          echo "result<<__EOF__" >> "$GITHUB_OUTPUT"
+          cat install.json >> "$GITHUB_OUTPUT"
+          echo "__EOF__" >> "$GITHUB_OUTPUT"
+
+          node - <<'NODE'
+          const fs = require("node:fs")
+          const summary = JSON.parse(fs.readFileSync("install.json", "utf8"))
+          const lines = [
+            "## opencode-actions installer",
+            "",
+            `| Repositories | Installed | Skipped | Failed |`,
+            `|---|---|---|---|`,
+            `| ${summary.total} | ${summary.installed} | ${summary.skipped} | ${summary.failed} |`,
+            "",
+            "| Repository | Result | Detail |",
+            "|---|---|---|",
+            ...summary.results.map((r) => `| \`${r.repo}\` | ${r.action} | ${r.detail ?? ""} |`),
+          ]
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n")
+          NODE
+
+          exit $STATUS
