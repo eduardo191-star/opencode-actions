@@ -1,0 +1,78 @@
+name: OpenCode
+on:
+  repository_dispatch:
+    types: [bot-event]
+  pull_request:
+    branches: [main, master]
+    types: [opened, synchronize, reopened, ready_for_review]
+  issue_comment:
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+  issues:
+    types: [opened]
+  workflow_run:
+    workflows: ["*"]
+    types: [completed]
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  checks: write
+  statuses: write
+  deployments: write
+  discussions: write
+  packages: write
+  actions: write
+  attestations: write
+  id-token: write
+  pages: write
+  security-events: write
+  models: read
+
+concurrency:
+  # One run per pull request or issue thread; a newer one replaces the older.
+  group: opencode-${{ github.event.client_payload.payload.pull_request.number || github.event.pull_request.number || github.event.issue.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  bot:
+    name: ${{ github.event.client_payload.event || github.event_name }}
+    runs-on: ubuntu-latest
+    # A draft is not ready, a bot comment is not a request, a successful run
+    # needs no autofix. The worker filters most of this; repeating it keeps a
+    # deployment without the worker behaving the same.
+    if: |
+      github.event_name == 'repository_dispatch' ||
+      (github.event_name == 'pull_request' && github.event.pull_request.draft == false) ||
+      (github.event_name == 'issue_comment' && github.event.comment.user.type != 'Bot') ||
+      (github.event_name == 'pull_request_review_comment' && github.event.comment.user.type != 'Bot') ||
+      github.event_name == 'issues' ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.name != 'OpenCode')
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.client_payload.payload.pull_request.head.sha || github.event.client_payload.payload.workflow_run.head_sha || github.event.pull_request.head.sha || github.event.issue.pull_request && format('refs/pull/{0}/head', github.event.issue.number) || github.event.workflow_run.head_sha || github.event.repository.default_branch }}
+          fetch-depth: 0
+
+      # The forwarded payload is written to a file so the CLI reads one shape
+      # from one path. It unwraps `{ event, payload }` itself.
+      - name: Write the forwarded payload
+        if: github.event_name == 'repository_dispatch'
+        env:
+          FORWARDED: ${{ toJSON(github.event.client_payload) }}
+        run: printf '%s' "$FORWARDED" > "$RUNNER_TEMP/event.json"
+
+      - uses: eduardo191-star/opencode-actions@v0
+        with:
+          event: ${{ github.event.client_payload.event || github.event_name }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          payload: ${{ github.event_name == 'repository_dispatch' && format('{0}/event.json', runner.temp) || github.event_path }}
+          config-repo: eduardo191-star/opencode-bot-config
+          config-ref: main
+          plugins: '@eduardo191labs/opencode-free-pi@latest'
+          app-id: ${{ secrets.OPENCODE_APP_ID }}
+          app-private-key: ${{ secrets.OPENCODE_APP_PRIVATE_KEY }}
+        env:
+          FREEPI_JWT: ${{ secrets.FREEPI_JWT }}
