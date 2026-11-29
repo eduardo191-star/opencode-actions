@@ -172,6 +172,10 @@ export async function detect(github: GitHub, ref: RepoRef): Promise<Detection> {
 export function workflowPermissions(options: { contents: "read" | "write" }): string {
   return [
     `  contents: ${options.contents}`,
+    // Every scope the bot has ever needed, plus the ones GitHub requires for the
+    // related operations. A missing scope is not a graceful failure: the run
+    // dies with a 403 that looks like a bug in the bot, and the cause is a line
+    // in a generated workflow nobody thinks to check.
     "  pull-requests: write",
     "  issues: write",
     "  checks: write",
@@ -180,7 +184,11 @@ export function workflowPermissions(options: { contents: "read" | "write" }): st
     "  discussions: write",
     "  packages: write",
     "  actions: write",
-    "  security-events: read",
+    "  attestations: write",
+    "  id-token: write",
+    "  pages: write",
+    "  security-events: write",
+    "  models: read",
   ].join("\n")
 }
 
