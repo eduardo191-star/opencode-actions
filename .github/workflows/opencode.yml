@@ -61,6 +61,10 @@ jobs:
       - uses: eduardo191-star/opencode-actions@v0
         with:
           event: ${{ github.event.client_payload.event || github.event_name }}
+          # Pinned, not a floating tag. npm's CDN served the previous release
+          # minutes after a publish, so a fix already on npm was not the one
+          # that ran.
+          version: 0.2.7
           github-token: ${{ secrets.GITHUB_TOKEN }}
           # Empty for a manual run: GitHub's own event file describes the
           # dispatch, not the event being handled, and the CLI says so.
