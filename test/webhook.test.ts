@@ -42,14 +42,22 @@ test("verifySignature rejects a missing or malformed header", async () => {
 })
 
 // Without a schedule, the webhook is the only trigger, so it has to cover every
-// way a repository can appear: an installation, a granted repository, a created
-// or forked repository, and a commit to one where the bot was removed.
-test("shouldInstall covers every way a repository needs the bot", () => {
+// way a repository can appear: an installation, a granted repository, and a
+// created or forked repository.
+test("shouldInstall covers every way a repository appears", () => {
   assert.equal(shouldInstall("installation"), true)
   assert.equal(shouldInstall("installation_repositories"), true)
   assert.equal(shouldInstall("repository"), true)
   assert.equal(shouldInstall("pull_request"), false)
   assert.equal(shouldInstall("ping"), false)
+})
+
+// This one is the loop, and it is worth its own test: a push used to reinstall
+// every repository, so every commit the bot made rewrote nineteen repositories
+// and started a run for each of them.
+test("a push never reinstalls, or the bot's own commits reinstall the account", () => {
+  assert.equal(shouldInstall("push"), false)
+  assert.equal(shouldInstall("push", { ref: "refs/heads/main" }), false)
 })
 
 test("repository events only run for lifecycle changes", () => {
@@ -59,11 +67,6 @@ test("repository events only run for lifecycle changes", () => {
   // A description tweak must not spend a runner.
   assert.equal(repositoryActionWorthInstalling("archived"), false)
   assert.equal(repositoryActionWorthInstalling(undefined), false)
-})
-
-// A push fires on every commit; only the deletion flag is noise to ignore.
-test("shouldInstall fires on push so a removed bot is repaired", () => {
-  assert.equal(shouldInstall("push"), true)
 })
 
 test("an unsigned request is refused before the payload is parsed", async () => {

@@ -97,11 +97,16 @@ export async function appJwt(appId, privateKey, now = Date.now()) {
  *   - `push`: a repository that had the bot removed gets it repaired on the
  *     next commit, which is the one signal a deleted workflow cannot suppress.
  */
-export function shouldInstall(event) {
+export function shouldInstall(event, payload) {
   if (event === "installation") return true
   if (event === "installation_repositories") return true
   if (event === "repository") return true
-  if (event === "push") return true
+  // A push only repairs an install that went missing, and a push cannot tell
+  // that from the payload. Installing on every push would rewrite the workflows
+  // every commit the bot makes, which is the loop this exists to stop. The
+  // repair is the `Schedule`-free path: create the repository again, or grant it
+  // to the app, and `repository` / `installation_repositories` fire instead.
+  if (event === "push") return false
   return false
 }
 
@@ -395,7 +400,7 @@ export default {
     }
 
     // 1. A repository needs the bot installed.
-    if (shouldInstall(event)) {
+    if (shouldInstall(event, payload)) {
       if (event === "repository" && !repositoryActionWorthInstalling(payload.action)) {
         return new Response(null, { status: 204 })
       }
@@ -407,7 +412,13 @@ export default {
         const target = env.TARGET_REPO ?? repo
         const result = await dispatch(env, target, "install-requested", {
           reason: `${event}:${payload.action ?? "n/a"}`,
-          repository: repo,
+          // An object, because the workflow reads `.repository.name`. A bare
+          // string made that undefined, and the installer fell back to "every
+          // repository" — the loop this is meant to avoid.
+          repository: {
+            name: payload.repository?.name ?? String(repo).split("/").pop(),
+            full_name: repo,
+          },
         })
         if (!result.ok) {
           console.error(`install dispatch failed: ${result.error}`)
