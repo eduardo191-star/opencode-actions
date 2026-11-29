@@ -82,6 +82,10 @@ inputs:
     description: "Print the compiled configuration and exit without acting."
     required: false
     default: "false"
+  version:
+    description: "Exact npm version of the bot to install. Defaults to latest."
+    required: false
+    default: "latest"
 
 outputs:
   result:
@@ -111,10 +115,38 @@ runs:
 
     - name: Install the bot package
       shell: bash
+      env:
+        ACTION_REF: ${{ github.action_ref }}
+        INPUT_VERSION: ${{ inputs.version }}
       run: |
         set -euo pipefail
-        npm install --prefix "$RUNNER_TEMP/opencode-actions" \
-          @eduardo191labs/opencode-actions@${{ github.action_ref || 'latest' }} --no-audit --no-fund
+        # `github.action_ref` is a git ref (v0), not an npm version, so it must
+        # not be passed to npm. Only an exact semver ref is meaningful here.
+        VERSION="${INPUT_VERSION:-latest}"
+        if [ "${VERSION}" = "latest" ] && [[ "${ACTION_REF:-}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          VERSION="${ACTION_REF#v}"
+        fi
+
+        echo "→ installing @eduardo191labs/opencode-actions@$VERSION (ref ${ACTION_REF:-none})"
+
+        # npm needs a moment before a freshly published version is resolvable.
+        # Retry rather than failing the whole run on propagation lag.
+        ATTEMPT=1
+        until npm install --prefix "$RUNNER_TEMP/opencode-actions" \
+          "@eduardo191labs/opencode-actions@$VERSION" --no-audit --no-fund; do
+          if [ "$ATTEMPT" -ge 5 ]; then
+            echo "::error::could not install @eduardo191labs/opencode-actions@$VERSION after $ATTEMPT attempts"
+            exit 1
+          fi
+          echo "  attempt $ATTEMPT failed; retrying in 15s"
+          ATTEMPT=$((ATTEMPT + 1))
+          sleep 15
+        done
+
+        node -e '
+          const pkg = require(process.env.RUNNER_TEMP + "/opencode-actions/node_modules/@eduardo191labs/opencode-actions/package.json");
+          console.log("installed", pkg.name, pkg.version);
+        '
 
     - name: Install and register plugins
       if: inputs.plugins != ''
