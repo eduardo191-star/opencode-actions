@@ -62,7 +62,7 @@ jobs:
         env:
           OPENCODE_APP_ID: ${{ secrets.OPENCODE_APP_ID }}
           OPENCODE_APP_PRIVATE_KEY: ${{ secrets.OPENCODE_APP_PRIVATE_KEY }}
-          GITHUB_TOKEN: ${{ secrets.OPENCODE_INSTALL_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.OPENCODE_INSTALL_TOKEN || secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           # The installer writes the per-repository secrets, so a missing
@@ -108,7 +108,7 @@ jobs:
           OPENCODE_APP_ID: ${{ secrets.OPENCODE_APP_ID }}
           OPENCODE_APP_PRIVATE_KEY: ${{ secrets.OPENCODE_APP_PRIVATE_KEY }}
           # Fallback when the app is not configured yet.
-          GITHUB_TOKEN: ${{ secrets.OPENCODE_INSTALL_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.OPENCODE_INSTALL_TOKEN || secrets.GITHUB_TOKEN }}
           FREEPI_JWT: ${{ secrets.FREEPI_JWT }}
           INPUT_OWNER: ${{ inputs.owner }}
           INPUT_REPO: ${{ inputs.repo }}
@@ -142,6 +142,13 @@ jobs:
           node dist/install.js "${ARGS[@]}" > install.json
           STATUS=$?
           set -e
+
+          # An empty stdout is a crash, not a summary. Say what happened
+          # instead of failing later on a JSON parse.
+          if [ ! -s install.json ]; then
+            echo "::error::the installer produced no summary; see the log above"
+            exit 1
+          fi
 
           echo "result<<__EOF__" >> "$GITHUB_OUTPUT"
           cat install.json >> "$GITHUB_OUTPUT"

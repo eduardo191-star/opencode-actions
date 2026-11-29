@@ -420,8 +420,11 @@ function parseArgs(argv: string[]): InstallOptions {
     console.error("--config-repo is required (or set OPENCODE_ACTIONS_CONFIG_REPO)")
     process.exit(2)
   }
-  if (!options.token) {
-    console.error("GITHUB_TOKEN is required")
+  // With the app, the token is never used: discovery speaks as the app and
+  // every write uses an installation token minted for that repository.
+  const hasApp = Boolean(process.env.OPENCODE_APP_ID && process.env.OPENCODE_APP_PRIVATE_KEY)
+  if (!options.token && !hasApp) {
+    console.error("GITHUB_TOKEN is required unless OPENCODE_APP_ID and OPENCODE_APP_PRIVATE_KEY are set")
     process.exit(2)
   }
   return options
