@@ -52,14 +52,14 @@ const manifest = JSON.parse(readFileSync(join(root, "github-app-manifest.json"),
 manifest.name = args.name
 manifest.url = `https://github.com/${target}`
 
-// The webhook is the reason to bake everything into the manifest instead of
-// creating the app first and editing it: `hook_attributes` and `default_events`
-// cannot be changed through the API afterwards. Configuring them here means the
-// app is born able to react to a new repository, with no manual step at all.
+// `hook_attributes` and `default_events` cannot be changed through the API after
+// an app exists, so they must be right at creation. The manifest already
+// declares the production webhook; `--webhook` overrides it for a different
+// deployment, and the absence of both leaves the hook inactive on purpose.
 if (args.webhook) {
   manifest.hook_attributes = { url: args.webhook, active: true }
   manifest.default_events = ["installation", "installation_repositories"]
-} else {
+} else if (!manifest.hook_attributes?.active) {
   manifest.hook_attributes = { url: `https://github.com/${target}`, active: false }
   manifest.default_events = []
 }
