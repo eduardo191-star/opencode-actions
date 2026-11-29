@@ -44,6 +44,8 @@ if (!result) {
 } else if (result.review) {
   const review = result.review
   const findings: Finding[] = review.findings ?? []
+  // `posted` is the verdict, not the GitHub review state: every review is sent as
+  // COMMENT, so the icon must not imply a block that does not exist.
   const icon = result.posted === "APPROVE" ? "✅" : result.posted === "REQUEST_CHANGES" ? "🚧" : "💬"
   lines.push(`${icon} **${result.posted ?? "COMMENT"}**`, "")
   lines.push(review.summary ?? "", "")

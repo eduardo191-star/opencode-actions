@@ -51,9 +51,12 @@ export function badge(severity: Severity) {
 export function verdictLine(verdict: ReviewResult["verdict"]) {
   switch (verdict) {
     case "APPROVE":
-      return "✅ **Approved** — no blocking issues found."
+      return "✅ **Nothing blocking** — no findings worth holding the merge for."
     case "REQUEST_CHANGES":
-      return "🚧 **Changes requested** — see the findings below."
+      // The review is always posted as COMMENT, so nothing here blocks a merge.
+      // Saying "changes requested" would describe a state the pull request is
+      // not in, and read as a gate the bot does not have.
+      return "🚧 **Worth fixing before merge** — suggestions are inline, nothing is blocked."
     default:
       return "💬 **Review complete** — comments below are non-blocking."
   }
