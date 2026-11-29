@@ -464,6 +464,30 @@ opencode-actions --mode config      # the compiled OpenCode configuration
 opencode-actions --mode capabilities # what the bot may do on GitHub
 ```
 
+## Running with a repository's own CI
+
+By default a commit the bot makes does not start the repository's workflows:
+
+- every bot commit ends its subject line with `[skip ci]`, which GitHub honours
+  for `push` and `pull_request`;
+- a merge the bot performs carries the same marker in its commit message;
+- the pull request it opens from an issue starts as a **draft**, because opening
+  a ready pull request fires `pull_request` for every workflow the repository has.
+
+That is what keeps a bot-driven branch out of the run history. Turn it off when
+the project's pipeline should check the bot's changes:
+
+```yaml
+bot:
+  ci_on_bot_commits: true
+```
+
+`[skip ci]` is GitHub's own annotation and is respected by every workflow, so
+this works without editing a single file the repository owns.
+
+`/bot review` on a draft still reviews it: asking is consent, and the filters
+exist to spare runners, not to refuse work that was requested.
+
 ## Commands
 
 | Command | Effect |

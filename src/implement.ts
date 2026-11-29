@@ -123,12 +123,17 @@ export async function implementIssue(ctx: {
     return { branch, pr: existing.number, updated: true, model: result.model, cost: result.cost }
   }
 
+  // Draft on purpose. Opening a pull request fires `pull_request`, so a ready
+  // one would start every workflow the repository has for its own branches —
+  // before anyone has read the change. A draft runs none of them, keeps the
+  // branch out of everyone's review queue, and `bot.ci_on_bot_commits` or a
+  // maintainer marking it ready is what turns CI on.
   const pull = await github.createPull(repo, {
     title: (result.resultJson?.pr_title ?? options.title).slice(0, 200),
     head: branch,
     base,
     body,
-    draft: false,
+    draft: true,
   })
   ctx.log(`opened PR #${pull.number} for #${options.issueNumber}`)
 

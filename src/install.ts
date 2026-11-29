@@ -21,7 +21,7 @@
 import { createRequire } from "node:module"
 import { GitHub, parseRepo } from "./github.js"
 import { detect, workflowTemplates } from "./detect.js"
-import { SKIP_CI } from "./git.js"
+import { withSkipCi } from "./git.js"
 import {
   appCredentialsFromEnv,
   appJwt,
@@ -33,12 +33,7 @@ import {
 
 const MARKER = "uses: eduardo191-star/opencode-actions@"
 
-/** `[skip ci]` on the subject line, which every workflow reads. */
-function withSkipCi(message: string) {
-  const subject = message.split("\n")[0] ?? message
-  if (subject.includes(SKIP_CI)) return message
-  return `${subject} ${SKIP_CI}${message.slice(subject.length)}`
-}
+
 
 interface InstallOptions {
   owner: string

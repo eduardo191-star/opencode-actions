@@ -8,6 +8,7 @@
  */
 
 import type { GitHub, RepoRef } from "./github.js"
+import { SKIP_CI } from "./git.js"
 
 /** What the bot reacts with, in order of meaning. */
 export const REACTIONS = {
@@ -136,6 +137,10 @@ export async function mergeWithReason(
     const result = await github.mergePull(repo, pullNumber, {
       merge_method: method,
       commit_title: `${pull.title} (#${pullNumber})`,
+      // A merge the bot performed is still a push. Without the marker it starts
+      // every workflow the target branch listens to, which is exactly the history
+      // a person did not ask for.
+      commit_message: SKIP_CI,
     })
     return { merged: Boolean(result?.merged), sha: result?.sha, method }
   } catch (error: any) {

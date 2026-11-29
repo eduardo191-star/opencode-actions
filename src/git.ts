@@ -145,6 +145,20 @@ export function isBotCommit(message: string): boolean {
   return message.includes(SKIP_CI)
 }
 
+/**
+ * The marker goes on the subject line, which is what GitHub reads.
+ *
+ * It is not appended to a trailer and not placed on its own line: GitHub looks
+ * at the message text, but a subject that ends in `[skip ci]` is also what a
+ * person sees in `git log --oneline`, and that is the point — the history says
+ * why nothing ran.
+ */
+export function withSkipCi(message: string, allowed = false): string {
+  const subject = message.split("\n")[0] ?? message
+  if (allowed || isBotCommit(subject)) return message
+  return `${subject} ${SKIP_CI}${message.slice(subject.length)}`
+}
+
 export async function commitAll(cwd: string, message: string, config: BotConfig) {
   const owner = await state(cwd)
   if (!owner.dirty) return null
@@ -153,8 +167,7 @@ export async function commitAll(cwd: string, message: string, config: BotConfig)
   const trailer = bot(config).commit_trailer
   // The marker goes on the subject line, where GitHub reads it. A trailer is
   // still honoured, but it is not a reliable place to put `[skip ci]`.
-  const subject = message.split("\n")[0] ?? message
-  const first = isBotCommit(subject) ? message : `${subject} ${SKIP_CI}${message.slice(subject.length)}`
+  const first = withSkipCi(message, bot(config).ci_on_bot_commits === true)
   const full = trailer ? `${first}\n\n${trailer}` : first
   // `isGeneratedArtifact` filters what is reported; the pathspecs filter what is
   // actually staged. Both are needed: the first keeps the summary honest, the

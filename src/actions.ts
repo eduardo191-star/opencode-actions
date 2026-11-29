@@ -48,6 +48,14 @@ export interface ReviewOptions {
   inline?: boolean
   /** Extra instruction from a command. */
   extra?: string
+  /**
+   * Answer even though the pull request is a draft.
+   *
+   * `bot.review.draft` turns this on for everyone. A `/review` command always
+   * sets it: asking for a review is consent, and the filters are there to spare
+   * runners from work nobody requested, not to refuse work that was.
+   */
+  requested?: boolean
 }
 
 export async function reviewPullRequest(ctx: Context, options: ReviewOptions) {
@@ -58,9 +66,10 @@ export async function reviewPullRequest(ctx: Context, options: ReviewOptions) {
     ctx.log("pull_request_review is disabled")
     return { skipped: true }
   }
-  if (isSkipped(config, pull)) {
-    ctx.log(`PR #${pull.number} is excluded by review filters`)
-    return { skipped: true }
+  const skipped = isSkipped(config, pull, options.requested === true)
+  if (skipped) {
+    ctx.log(`PR #${pull.number} is excluded: ${skipped}`)
+    return { skipped: true, reason: skipped }
   }
 
   // A review is read-only by contract. It reads the checkout, never writes to it,
@@ -119,14 +128,21 @@ export async function reviewPullRequest(ctx: Context, options: ReviewOptions) {
   return { review, posted: event, inline: comments.length }
 }
 
-function isSkipped(config: BotConfig, pull: PullRequest) {
+/**
+ * Why this pull request is not reviewed, or null.
+ *
+ * A reason, not a boolean: the skip is written to the log and, for a command,
+ * posted as the answer. "Skipped" alone leaves the author wondering whether the
+ * bot is broken.
+ */
+function isSkipped(config: BotConfig, pull: PullRequest, requested = false): string | null {
   const review = bot(config).review ?? {}
-  if (pull.draft && review.draft !== true) return true
-  if (review.ignore_titles?.some((pattern) => new RegExp(pattern).test(pull.title))) return true
+  if (pull.draft && review.draft !== true && !requested) return "it is a draft"
+  if (review.ignore_titles?.some((pattern) => new RegExp(pattern).test(pull.title))) return "its title matches bot.review.ignore_titles"
   const labels = new Set(pull.labels?.map((label: { name: string }) => label.name) ?? [])
-  if (review.skip_labels?.some((label) => labels.has(label))) return true
-  if (review.require_labels?.length && !review.require_labels.every((label) => labels.has(label))) return true
-  return false
+  if (review.skip_labels?.some((label) => labels.has(label))) return "it carries a bot.review.skip_labels label"
+  if (review.require_labels?.length && !review.require_labels.every((label) => labels.has(label))) return "it is missing a bot.review.require_labels label"
+  return null
 }
 
 function filterFiles(config: BotConfig, files: PullFile[]) {
@@ -419,7 +435,7 @@ export async function handleComment(
 
   if (invocation.command === "review") {
     if (input.kind !== "pull_request") return { skipped: true }
-    return reviewPullRequest(ctx, { prNumber: input.issueNumber, extra: invocation.args.join(" ") })
+    return reviewPullRequest(ctx, { prNumber: input.issueNumber, extra: invocation.args.join(" "), requested: true })
   }
 
   if (invocation.command === "merge") {
@@ -635,8 +651,11 @@ export async function resolveConflicts(ctx: Context, number: number) {
     if (left.stdout.trim()) return { resolved: false, reason: `conflicts remain in ${left.stdout.trim().split("\n").join(", ")}` }
   }
 
-  const commit = await commitAll(ctx.workspace, `chore: merge ${base} into ${branch}\n\n[skip commits]`, config)
-  if (commit) await git(ctx.workspace, ["push", "origin", `HEAD:refs/heads/${branch}`])
+  const commit = await commitAll(ctx.workspace, `chore: merge ${base} into ${branch}`, config)
+  // The shared helper, not a bare `git push`: it runs the branch permission
+  // check and uses the same token as every other write, so a conflict fix cannot
+  // reach a branch the bot is not allowed to touch.
+  if (commit) await push(ctx.workspace, branch, config)
   return { resolved: true, files: commit?.files.length ?? 0 }
 }
 

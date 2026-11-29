@@ -5,7 +5,7 @@ import { parseYaml, parseConfigText, mergeConfig } from "../dist/loader.js"
 import { DEFAULT_CONFIG } from "../dist/config.js"
 import { parseInvocation, canRun } from "../dist/commands.js"
 import { assigneeIsBot } from "../dist/actions.js"
-import { isGeneratedArtifact } from "../dist/git.js"
+import { isGeneratedArtifact, withSkipCi } from "../dist/git.js"
 import { compileConfig, buildPermissionRules } from "../dist/compile.js"
 import { buildInlineComments, rightSideLines, matchGlob, tail } from "../dist/actions.js"
 import { assertWorkflowWrites, assertBranchWrites, PermissionError } from "../dist/git.js"
@@ -458,4 +458,25 @@ test("generated artefacts are recognised whatever the repository ignores", () =>
   assert.equal(isGeneratedArtifact("src/math.py"), false)
   assert.equal(isGeneratedArtifact("docs/class-guide.md"), false)
   assert.equal(isGeneratedArtifact("preview__.so.md"), false)
+})
+
+// ------------------------------------------------------------------ skip marker
+
+// A bot commit must not start the repository's own workflows. The marker has to
+// land on the subject line, because that is the line both GitHub and a reader
+// look at.
+test("a bot commit carries the skip marker on its subject", () => {
+  assert.equal(withSkipCi("feat: add clamp"), "feat: add clamp [skip ci]")
+  assert.equal(withSkipCi("feat: add clamp\n\nBody text"), "feat: add clamp [skip ci]\n\nBody text")
+})
+
+test("a commit that already says skip ci is not marked twice", () => {
+  assert.equal(withSkipCi("chore: x [skip ci]"), "chore: x [skip ci]")
+  assert.equal(withSkipCi("chore: x\n\n[skip ci]"), "chore: x [skip ci]\n\n[skip ci]")
+})
+
+// The escape hatch: a project that wants its pipeline to check the bot's work.
+test("ci can be enabled for bot commits explicitly", () => {
+  assert.equal(withSkipCi("feat: add clamp", true), "feat: add clamp")
+  assert.equal(withSkipCi("feat: add clamp\n\nbody", true), "feat: add clamp\n\nbody")
 })

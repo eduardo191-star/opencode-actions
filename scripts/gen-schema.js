@@ -104,6 +104,7 @@ const schema = {
         },
         commit_trailer: { type: "string" },
         pre_commit_checks: { type: "array", items: { type: "string" } },
+        ci_on_bot_commits: { type: "boolean" },
         labels: { type: "array", items: { type: "string" } },
         features: {
           type: "object",

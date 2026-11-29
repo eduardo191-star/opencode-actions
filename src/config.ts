@@ -211,6 +211,15 @@ export interface BotLayer {
   commit_trailer?: string
   /** Run this command list in a scratch branch before pushing anything. */
   pre_commit_checks?: string[]
+  /**
+   * Let the repository's own workflows run for commits the bot makes.
+   *
+   * Off by default, because a bot commit is not a person asking for CI: every
+   * branch it opens would start the repository's builds, and the run list would
+   * fill with jobs nobody requested. Turn it on when the bot's changes must be
+   * validated by the project's own pipeline before anyone looks at them.
+   */
+  ci_on_bot_commits?: boolean
 }
 
 // -------------------------------------------------------------- OpenCode layer
@@ -284,6 +293,7 @@ export const DEFAULT_CONFIG: BotConfig = {
     emoji: "🤖",
     base_branch: "main",
     write: true,
+    ci_on_bot_commits: false,
     protected_branches: ["main", "master", "release/*"],
     features: {
       pull_request_review: true,

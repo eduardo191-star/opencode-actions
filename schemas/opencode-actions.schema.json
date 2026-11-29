@@ -173,6 +173,9 @@
             "type": "string"
           }
         },
+        "ci_on_bot_commits": {
+          "type": "boolean"
+        },
         "labels": {
           "type": "array",
           "items": {
