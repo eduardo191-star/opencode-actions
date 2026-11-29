@@ -42,7 +42,7 @@ jobs:
         run: npm run build
 
       - name: Tests
-        run: node --test test/unit.test.ts
+        run: node --test test/*.test.ts
 
       - name: Generated schema is committed
         run: |
