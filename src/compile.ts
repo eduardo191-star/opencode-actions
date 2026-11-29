@@ -354,14 +354,21 @@ export function buildPermissionRules(config: BotConfig, mode: TaskMode): { actio
     rules.push({ action: "webfetch", resource: "*", effect: "deny" })
   }
 
-  // Shell: needed to inspect git state and run tests.
-  if (runCommands === "allow") {
+  // Shell: the way the agent runs the project's own tests, installs what the
+  // project needs, and inspects git state — in every mode, including review,
+  // where it is often the only way to check whether a suspected bug is real.
+  //
+  // `ask` is refused rather than prompted: nobody is at the keyboard, so a shell
+  // command waiting for approval is a run that stops. The review's guarantee
+  // that it only comments is enforced after the fact (see `reviewPullRequest`),
+  // because shell can write a file without touching an editing tool.
+  const shellAllowed = runCommands === "allow"
+  if (shellAllowed) {
     rules.push({ action: "shell", resource: "*", effect: "allow" })
     rules.push({ action: "bash", resource: "*", effect: "allow" })
-  } else if (runCommands === "ask") {
-    rules.push({ action: "shell", resource: "*", effect: "deny" })
   } else {
     rules.push({ action: "shell", resource: "*", effect: "deny" })
+    rules.push({ action: "bash", resource: "*", effect: "deny" })
   }
 
   // Editing: gated by GitHub permissions AND by whether this task writes at all.

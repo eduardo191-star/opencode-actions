@@ -4,7 +4,21 @@ on:
   # The webhook Worker in `webhook/` fires this the moment GitHub reports a new
   # installation or a newly granted repository, so nothing waits for a clock.
   repository_dispatch:
-    types: [install-requested]
+    types: [install-requested, sync-workflows]
+  # The template is the product. The moment it changes on `main`, every
+  # repository has to be running the new one — otherwise the bot in each repo
+  # keeps behaving like the version that was current when it was installed, and
+  # the only way to notice is a bug report about code that no longer exists.
+  #
+  # `--auto` is not passed below on this path: the installer compares content and
+  # only writes what differs, so this is a no-op when the template did not change.
+  push:
+    branches: [main]
+    paths:
+      - "src/detect.ts"
+      - "src/install.ts"
+      - "action.yml"
+      - ".github/workflows/install.yml"
   workflow_dispatch:
     inputs:
       owner:
@@ -21,6 +35,10 @@ on:
         default: "opencode-bot-config"
       dry_run:
         description: "Detect and report without changing anything."
+        type: boolean
+        default: false
+      force:
+        description: "Rewrite every workflow even when its content is identical."
         type: boolean
         default: false
       only_public:
@@ -119,6 +137,7 @@ jobs:
           INPUT_ONLY_PUBLIC: ${{ inputs.only_public }}
           INPUT_EXCLUDE_FORKS: ${{ inputs.exclude_forks }}
           INPUT_AUTO: ${{ inputs.auto }}
+          INPUT_FORCE: ${{ inputs.force }}
         run: |
           set -euo pipefail
           OWNER="${INPUT_OWNER:-${GITHUB_REPOSITORY_OWNER}}"
@@ -139,6 +158,9 @@ jobs:
           # nothing is incremental: the whole grant is re-checked.
           if [ "${INPUT_AUTO:-false}" = "true" ]; then
             ARGS+=(--auto)
+          fi
+          if [ "${INPUT_FORCE:-false}" = "true" ]; then
+            ARGS+=(--force)
           fi
 
           # `--repo` writes into one repository. The configuration repository is

@@ -26,7 +26,7 @@ import {
   type Finding,
   type ReviewResult,
 } from "./format.js"
-import { assertBranchWrites, assertWorkflowWrites, commitAll, git, push, sanitize, state } from "./git.js"
+import { assertBranchWrites, assertWorkflowWrites, commitAll, git, isGeneratedArtifact, push, sanitize, state } from "./git.js"
 import { helpText, canRun, parseInvocation, type ActorContext } from "./commands.js"
 import { findPullForBranch, implementIssue, issueFromText, workBranch } from "./implement.js"
 import { closeLinkedIssues, commentMerge, mergeWithReason, react, REACTIONS, subjectFor } from "./signals.js"
@@ -115,16 +115,12 @@ export async function reviewPullRequest(ctx: Context, options: ReviewOptions) {
     ctx.log("comment permission denied; not posting the review")
   }
 
-  // Defence in depth: if anything touched the tree, undo it. A review must never
-  // leave the workspace modified, no matter what the agent tried to do.
-  if (before?.dirty === false) {
-    const after = await state(ctx.workspace).catch(() => null)
-    if (after?.dirty) {
-      ctx.log(`WARNING: review modified ${after.changedFiles.length} file(s); this should not happen`)
-      await git(ctx.workspace, ["checkout", "--", "."]).catch(() => {})
-      await git(ctx.workspace, ["clean", "-fd"]).catch(() => {})
-    }
-  }
+  // A reviewer has a shell, because it is often the only way to check whether a
+  // suspected bug is real — and a shell can write a file without touching an
+  // editing tool. So the review's promise is enforced here instead of by the tool
+  // set: whatever the agent did to the tree is undone, and a commit it made is
+  // moved back, so the pull request is the only place the review ever speaks.
+  await restoreReviewWorkspace(ctx, before)
 
   return { review, posted: event, inline: comments.length }
 }
@@ -136,6 +132,44 @@ export async function reviewPullRequest(ctx: Context, options: ReviewOptions) {
  * posted as the answer. "Skipped" alone leaves the author wondering whether the
  * bot is broken.
  */
+/**
+ * Undo anything a review did to the checkout.
+ *
+ * Restoring only when the tree *changed* matters: a review may legitimately run
+ * `npm test`, which leaves `node_modules` and a build directory behind. Those are
+ * artifacts, not modifications, and wiping them would throw away work the person
+ * who asked may still want to see in the log — `isGeneratedArtifact` already
+ * keeps them out of any commit.
+ *
+ * A commit is different. If HEAD moved, the agent wrote history in a run that is
+ * supposed to only comment, so it is reset and the stage is cleared.
+ */
+export async function restoreReviewWorkspace(ctx: Context, before: Awaited<ReturnType<typeof state>> | null) {
+  if (!before) return { restored: false }
+  const after = await state(ctx.workspace).catch(() => null)
+  if (!after) return { restored: false }
+
+  let restored = false
+
+  if (after.sha !== before.sha) {
+    ctx.log(`WARNING: review created a commit (${before.sha.slice(0, 7)} -> ${after.sha.slice(0, 7)}); resetting`)
+    await git(ctx.workspace, ["reset", "--hard", before.sha]).catch(() => {})
+    restored = true
+  }
+
+  const touched = after.changedFiles.filter((file) => !isGeneratedArtifact(file))
+  if (touched.length) {
+    ctx.log(`WARNING: review modified ${touched.length} source file(s); restoring: ${touched.slice(0, 5).join(", ")}`)
+    await git(ctx.workspace, ["checkout", "--", "."]).catch(() => {})
+    // `clean -fd` without `-x`: ignored files are dependencies and build output,
+    // and deleting them would make the next step reinstall everything.
+    await git(ctx.workspace, ["clean", "-fd"]).catch(() => {})
+    restored = true
+  }
+
+  return { restored }
+}
+
 function isSkipped(config: BotConfig, pull: PullRequest, requested = false): string | null {
   const review = bot(config).review ?? {}
   if (pull.draft && review.draft !== true && !requested) return "it is a draft"

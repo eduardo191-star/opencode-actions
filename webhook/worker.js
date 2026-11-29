@@ -535,7 +535,10 @@ export default {
         // what gets written, so one event installs exactly one repository
         // instead of re-scanning the whole account.
         const target = env.TARGET_REPO ?? repo
-        const result = await dispatch(env, target, "install-requested", {
+        // `sync-workflows` when the template changed and every repository has to
+        // catch up; `install-requested` when a repository just appeared.
+        const kind = payload?.action === "sync" ? "sync-workflows" : "install-requested"
+        const result = await dispatch(env, target, kind, {
           reason: `${event}:${payload.action ?? "n/a"}`,
           // An object, because the workflow reads `.repository.name`. A bare
           // string made that undefined, and the installer fell back to "every

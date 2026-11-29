@@ -56,6 +56,16 @@ interface InstallOptions {
   exclude: string[]
   /** Install only where the bot is missing (the scheduled mode). */
   auto: boolean
+  /**
+   * Rewrite the workflow even when its content already matches.
+   *
+   * The normal path compares content and writes only a difference, which is what
+   * makes a template change cheap to roll out. This is for the case where content
+   * matches and the file is still wrong: a truncated write, an edit made by hand
+   * that happens to leave the marker, a repository where an earlier run failed
+   * mid-way.
+   */
+  force: boolean
 }
 
 async function main() {
@@ -139,7 +149,7 @@ async function main() {
           console.error(`  ! ${workflow.path} exists and is not ours; leaving it alone`)
           continue
         }
-        if (existing && existing.content.trim() === workflow.content.trim()) continue
+        if (!options.force && existing && existing.content.trim() === workflow.content.trim()) continue
         await putFile(github, ref, workflow.path, workflow.content, `chore(install): add ${workflow.path.split("/").pop()}`, found.repo.defaultBranch, existing?.sha)
         written++
       }
@@ -405,6 +415,7 @@ function parseArgs(argv: string[]): InstallOptions {
     onlyPublic: false,
     exclude: [],
     auto: false,
+    force: false,
   }
 
   for (let index = 0; index < argv.length; index++) {
@@ -455,6 +466,9 @@ function parseArgs(argv: string[]): InstallOptions {
         break
       case "--auto":
         options.auto = true
+        break
+      case "--force":
+        options.force = true
         break
       case "--dry-run":
         options.dryRun = true
@@ -511,6 +525,7 @@ Flags:
   --include-archived     Also install in archived repositories
   --only-public          Only public repositories
   --auto                 Only repositories where the bot is not installed yet
+  --force                Rewrite workflows even when their content is identical
   --dry-run              Detect and report; change nothing
 
 The installer never overwrites a workflow file the bot did not create.
