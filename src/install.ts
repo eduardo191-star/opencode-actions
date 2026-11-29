@@ -36,6 +36,8 @@ interface InstallOptions {
   includeArchived: boolean
   onlyPublic: boolean
   exclude: string[]
+  /** Install only where the bot is missing (the scheduled mode). */
+  auto: boolean
 }
 
 async function main() {
@@ -68,6 +70,12 @@ async function main() {
         actionRef: options.actionRef,
         stack: found.stack,
       })
+
+      if (options.auto && found.installed) {
+        results.push({ repo: name, action: "skipped", detail: "already installed" })
+        console.error(`· ${name}: already installed`)
+        continue
+      }
 
       if (options.dryRun) {
         results.push({ repo: name, action: "dry-run", detail: workflows.map((w) => w.path).join(", ") })
@@ -233,6 +241,7 @@ function parseArgs(argv: string[]): InstallOptions {
     includeArchived: false,
     onlyPublic: false,
     exclude: [],
+    auto: false,
   }
 
   for (let index = 0; index < argv.length; index++) {
@@ -277,6 +286,9 @@ function parseArgs(argv: string[]): InstallOptions {
         break
       case "--only-public":
         options.onlyPublic = true
+        break
+      case "--auto":
+        options.auto = true
         break
       case "--dry-run":
         options.dryRun = true
@@ -328,6 +340,7 @@ Flags:
   --include-forks        Also install in forks
   --include-archived     Also install in archived repositories
   --only-public          Only public repositories
+  --auto                 Only repositories where the bot is not installed yet
   --dry-run              Detect and report; change nothing
 
 The installer never overwrites a workflow file the bot did not create.

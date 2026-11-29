@@ -1,6 +1,10 @@
 name: Install
 
 on:
+  # Discovery runs without a person: new repositories get the bot on the next
+  # pass, and a repository where the bot was removed is repaired.
+  schedule:
+    - cron: "17 */6 * * *"
   workflow_dispatch:
     inputs:
       owner:
@@ -25,6 +29,10 @@ on:
         default: false
       include_forks:
         description: "Also install in forks."
+        type: boolean
+        default: false
+      auto:
+        description: "Only repositories where the bot is not installed yet."
         type: boolean
         default: false
 
@@ -62,6 +70,7 @@ jobs:
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
           INPUT_ONLY_PUBLIC: ${{ inputs.only_public }}
           INPUT_INCLUDE_FORKS: ${{ inputs.include_forks }}
+          INPUT_AUTO: ${{ inputs.auto }}
         run: |
           set -euo pipefail
           OWNER="${INPUT_OWNER:-${GITHUB_REPOSITORY_OWNER}}"
@@ -78,6 +87,10 @@ jobs:
           if [ "${INPUT_DRY_RUN:-false}" = "true" ]; then ARGS+=(--dry-run); fi
           if [ "${INPUT_ONLY_PUBLIC:-false}" = "true" ]; then ARGS+=(--only-public); fi
           if [ "${INPUT_INCLUDE_FORKS:-false}" = "true" ]; then ARGS+=(--include-forks); fi
+          # A scheduled run must not rewrite repositories that are already done.
+          if [ "${INPUT_AUTO:-false}" = "true" ] || [ "${{ github.event_name }}" = "schedule" ]; then
+            ARGS+=(--auto)
+          fi
 
           set +e
           node dist/install.js "${ARGS[@]}" > install.json
