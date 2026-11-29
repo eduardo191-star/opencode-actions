@@ -843,3 +843,20 @@ test("a model named in the message reaches the run", async () => {
   // The token leaves the text so the prompt does not explain itself.
   assert.equal(parseOverrides("@bot revisa @free-pi/other#low").text, "@bot revisa")
 })
+
+// ------------------------------------------------ the name people actually use
+
+// `@opencode-bot` is the natural spelling, and the worker already routed it to a
+// run. The CLI did not recognise it, so the run started and then skipped the
+// comment it was started for: a runner was paid for and the person got silence.
+test("every way of naming the bot starts a run", async () => {
+  const { parseInvocation } = await import("../dist/commands.js")
+  const cfg = { ...DEFAULT_CONFIG, bot: { ...DEFAULT_CONFIG.bot, name: "opencode", aliases: ["@bot"] } } as any
+
+  for (const mention of ["@opencode-bot", "@opencode", "@opencode-actions-bot-new[bot]", "@bot", "@opencode-actions-bot"]) {
+    assert.equal(parseInvocation(`${mention} implementa el cambio`, cfg)?.command, "implement", mention)
+  }
+
+  // A different product's bot is not this bot.
+  assert.equal(parseInvocation("@dependabot implementa el cambio", cfg), null)
+})

@@ -75,14 +75,45 @@ export function wantsCodeChange(text: string): boolean {
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
-  return /(^|\s)(implementa|implementar|implementalo|implementalo|implementame|arregla|arreglar|arreglalo|corrige|corregir|corrigelo|soluciona|solucionalo|resuelve|resuelvelo|anade|anademe|agrega|agregale|crea|crealo|creame|escribe|escribelo|genera|generalo|refactoriza|migra|actualiza|modifica|cambia|cambialo|haz|realiza|desarrolla|fix|implement|add|create|write|update|change|refactor|migrate|build)(\b|$)/i.test(flat)
+  // Two families: the words that ask for a change to existing code
+  // (`implementa`, `arregla`, `corrige`) and the ones that ask for work to be
+  // done with tools (`busca`, `descarga`, `instala`, `analiza`). Both are
+  // requests to act; only a question is not, and a question is short and starts
+  // with an interrogative.
+  const imperative =
+    /(^|\s)(implementa|implementar|implementalo|implementame|arregla|arreglar|arreglalo|corrige|corregir|corrigelo|soluciona|solucionalo|resuelve|resuelvelo|anade|anademe|agrega|agregale|crea|crealo|creame|escribe|escribelo|genera|generalo|refactoriza|migra|actualiza|modifica|cambia|cambialo|haz|realiza|desarrolla|busca|buscar|buscalo|descarga|descargar|descargalo|instala|instalar|instalalo|desencripta|desencriptar|desencriptalo|decrypt|descifra|descifrar|analiza|analizar|analizalo|depura|depurar|lanzar|lanza|lanza|ejecuta|ejecutar|prueba|probar|investiga|investigar|examina|examinar|comprueba|verifica|traduce|convierte|extrae|extraer|saca|empaqueta|publica|despliega|sube|envia|envíame|fix|implement|add|create|write|update|change|refactor|migrate|build|run|install|download|fetch|analyze|decrypt|extract|investigate|search|find|test|verify|check|deploy|publish|generate|write)(\b|$)/i.test(
+      flat,
+    )
+  if (!imperative) return false
+
+  // "Explica cómo funciona" and "por qué falla" contain no imperative above, but
+  // be explicit about the questioning shape as well: a message that opens with
+  // a question and never says what to change is an answer, not a run.
+  const asks = /(^|\s)(explica|explicar|explicame|por que|porque|que hace|que es|como funciona|como se|donde esta|cuando|cuanto|puedes explicar|resume|resumir)/i.test(
+    flat,
+  )
+  return !asks
 }
 
 export function botHandles(config: BotConfig): string[] {
   const layer = botLayer(config)
   const handles = new Set<string>()
-  handles.add(`@${(layer.name ?? "opencode-actions-bot-new").toLowerCase()}`)
+  const name = (layer.name ?? "opencode-actions-bot-new").toLowerCase()
+  handles.add(`@${name}`)
   for (const alias of layer.aliases ?? []) handles.add(alias.startsWith("@") ? alias.toLowerCase() : `@${alias.toLowerCase()}`)
+
+  // The names people actually type. `aliases` is a suggestion, not the whole
+  // vocabulary, and the worker already accepts any `@…bot` or `@…opencode` — so
+  // refusing `@opencode-bot` here meant the run started and then skipped the
+  // comment it was started for. That is the worst of both: a runner is paid for
+  // and the person gets silence.
+  const slug = (process.env.OPENCODE_APP_SLUG ?? "opencode-actions-bot-new").toLowerCase()
+  handles.add(`@${slug}`)
+  handles.add(`@${slug}[bot]`)
+  // The app's short name, without the `-new` a re-registration left on the slug.
+  handles.add(`@${slug.replace(/-new$/, "")}`)
+  handles.add("@opencode-bot")
+
   return [...handles].sort((a, b) => b.length - a.length)
 }
 
