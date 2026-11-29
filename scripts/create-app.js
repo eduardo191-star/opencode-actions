@@ -56,16 +56,25 @@ manifest.url = `https://github.com/${target}`
 // an app exists, so they must be right at creation. The manifest already
 // declares the production webhook; `--webhook` overrides it for a different
 // deployment, and the absence of both leaves the hook inactive on purpose.
-// `installation` and `installation_repositories` are lifecycle events: GitHub
-// delivers them to every app and rejects them inside `default_events`
-// ("Default events unsupported"). They must not be listed.
-manifest.default_events = []
+//
+// The events themselves come from the manifest and are what the app is allowed
+// to hear. `installation` and `installation_repositories` are lifecycle events:
+// GitHub delivers them to every app and rejects them inside `default_events`
+// ("Default events unsupported"), so they are absent there by rule, not by
+// choice. Clearing this list — as this script used to — left the app with no
+// subscriptions at all, which is why it only ever saw installations.
+const LIFECYCLE_EVENTS = ["installation", "installation_repositories"]
+manifest.default_events = (manifest.default_events ?? []).filter((event) => !LIFECYCLE_EVENTS.includes(event))
+if (!manifest.default_events.length) {
+  throw new Error("github-app-manifest.json declares no events; the app would only receive installations")
+}
 
 if (args.webhook) {
   manifest.hook_attributes = { url: args.webhook, active: true }
 } else if (!manifest.hook_attributes?.active) {
+  // No hook, so no event is delivered anywhere; the list stays for the day one
+  // is added, and an inactive hook simply sends nothing.
   manifest.hook_attributes = { url: `https://github.com/${target}`, active: false }
-  manifest.default_events = []
 }
 manifest.redirect_url = `http://127.0.0.1:${args.port}/callback`
 manifest.setup_url = `https://github.com/${target}#installed`
