@@ -316,16 +316,37 @@ written as `OPENCODE_APP_ID` and `OPENCODE_APP_PRIVATE_KEY`. Then install it:
 Pick the account and **All repositories** if new repositories should be covered
 automatically, or a selection if the bot should never touch the rest.
 
-The manifest in `github-app-manifest.json` requests only what the bot uses:
+The manifest in `github-app-manifest.json` requests what the bot uses, nothing more:
 
 ```json
 "contents": "write", "pull_requests": "write", "issues": "write",
-"workflows": "write", "actions": "read", "checks": "read",
-"metadata": "read", "administration": "read"
+"workflows": "write", "secrets": "write", "administration": "write",
+"checks": "write", "statuses": "write", "actions": "write",
+"environments": "write", "deployments": "write", "discussions": "write",
+"packages": "write", "pages": "write", "repository_projects": "write",
+"security_events": "write", "metadata": "read",
+"secret_scanning_alerts": "read", "vulnerability_alerts": "read"
 ```
 
-`administration: read` is what lets the installer see whether a repository already
-has the bot; `workflows: write` is what lets it commit the five workflow files.
+What each one buys:
+
+| Permission | Why |
+|---|---|
+| `contents`, `pull_requests`, `issues` | commit, open and merge PRs, comment, triage |
+| `workflows` | the installer commits the five workflow files |
+| `secrets` | the installer writes `FREEPI_JWT` and the app credentials per repository |
+| `administration` | default workflow permissions and repository settings |
+| `checks`, `statuses` | report review results on the commit |
+| `actions` | inspect failing runs for autofix |
+| `environments`, `deployments` | deploy-related commands |
+| `discussions`, `packages`, `pages`, `repository_projects` | the wider command surface |
+| `security_events`, `secret_scanning_alerts`, `vulnerability_alerts` | read-only security context |
+| `metadata` | mandatory for every app |
+
+> Changing permissions on an existing app has **no API**: `PATCH /app` answers
+> `404`. Either edit them in the app settings, or create the app again from the
+> updated manifest with
+> `node scripts/create-app.js --name <name>`, which is what the manifest is for.
 
 At run time the CLI exchanges the app JWT for an installation token for the
 repository in the event, sets it as `GITHUB_TOKEN` (so `git push` keeps working)

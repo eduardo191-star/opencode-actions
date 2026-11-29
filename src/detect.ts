@@ -223,7 +223,7 @@ jobs:
           github-token: \${{ secrets.GITHUB_TOKEN }}
 ${common}
         env:
-          FREEPI_JWT: \${{ secrets.FREEPI_JWT }}\n          \${APP_CREDENTIAL_ENV}
+          FREEPI_JWT: \${{ secrets.FREEPI_JWT }}\n${APP_CREDENTIAL_ENV}
 `,
     },
     {
@@ -256,7 +256,7 @@ jobs:
           github-token: \${{ secrets.GITHUB_TOKEN }}
 ${common}
         env:
-          FREEPI_JWT: \${{ secrets.FREEPI_JWT }}\n          \${APP_CREDENTIAL_ENV}
+          FREEPI_JWT: \${{ secrets.FREEPI_JWT }}\n${APP_CREDENTIAL_ENV}
 `,
     },
     {
@@ -284,7 +284,7 @@ jobs:
           github-token: \${{ secrets.GITHUB_TOKEN }}
 ${common}
         env:
-          FREEPI_JWT: \${{ secrets.FREEPI_JWT }}\n          \${APP_CREDENTIAL_ENV}
+          FREEPI_JWT: \${{ secrets.FREEPI_JWT }}\n${APP_CREDENTIAL_ENV}
 `,
     },
     {
@@ -318,7 +318,7 @@ jobs:
           github-token: \${{ secrets.GITHUB_TOKEN }}
 ${common}
         env:
-          FREEPI_JWT: \${{ secrets.FREEPI_JWT }}\n          \${APP_CREDENTIAL_ENV}
+          FREEPI_JWT: \${{ secrets.FREEPI_JWT }}\n${APP_CREDENTIAL_ENV}
 `,
     },
     {
@@ -348,7 +348,7 @@ jobs:
           github-token: \${{ secrets.GITHUB_TOKEN }}
 ${common}
         env:
-          FREEPI_JWT: \${{ secrets.FREEPI_JWT }}\n          \${APP_CREDENTIAL_ENV}
+          FREEPI_JWT: \${{ secrets.FREEPI_JWT }}\n${APP_CREDENTIAL_ENV}
 `,
     },
   ]

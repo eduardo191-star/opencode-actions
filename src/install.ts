@@ -41,6 +41,8 @@ interface InstallOptions {
   token: string
   secretName: string
   secretValue?: string
+  /** Extra name/value pairs written to every repository, one PUT each. */
+  extraSecrets: { name: string; value: string }[]
   dryRun: boolean
   includeForks: boolean
   includeArchived: boolean
@@ -52,6 +54,18 @@ interface InstallOptions {
 
 async function main() {
   const options = parseArgs(process.argv.slice(2))
+
+  // The app credentials are the same for every repository, so they are read
+  // once. Missing ones are simply not written: the repository then falls back
+  // to the token its workflow already receives.
+  const appId = process.env.OPENCODE_APP_ID ?? ""
+  const appKey = process.env.OPENCODE_APP_PRIVATE_KEY ?? ""
+  if (appId && appKey) {
+    options.extraSecrets = [
+      { name: "OPENCODE_APP_ID", value: appId.trim() },
+      { name: "OPENCODE_APP_PRIVATE_KEY", value: appKey.trim() },
+    ]
+  }
   const app = appCredentialsFromEnv()
   const github = new GitHub({ token: app ? appJwt(app) : options.token })
 
@@ -117,11 +131,22 @@ async function main() {
         await putSecret(github, ref, options.secretName, options.secretValue)
       }
 
-      // Allow the workflows to create PRs and push fix branches.
+      // The app id and key travel with each repository, because the action
+      // mints its own installation token there. A token cannot be shared
+      // instead: it expires within the hour.
+      let secretsWritten = 0
+      for (const secret of options.extraSecrets) {
+        await putSecret(github, ref, secret.name, secret.value)
+        secretsWritten++
+      }
+
+      // Allow the workflows to create PRs and push fix branches. A read-only
+      // administration grant makes this a no-op; the workflows still work.
       await enableWorkflowPermissions(github, ref).catch(() => {})
 
-      results.push({ repo: name, action: "installed", detail: `${written} written, ${skipped} untouched` })
-      console.error(`  ✓ ${written} workflows written, ${skipped} untouched`)
+      const secrets = secretsWritten + (options.secretValue ? 1 : 0)
+      results.push({ repo: name, action: "installed", detail: `${written} written, ${skipped} untouched, ${secrets} secrets` })
+      console.error(`  ✓ ${written} workflows written, ${skipped} untouched, ${secrets} secrets`)
     } catch (error) {
       results.push({ repo: name, action: "failed", detail: (error as Error).message })
       console.error(`  ✗ ${name}: ${(error as Error).message}`)
@@ -245,11 +270,18 @@ async function putFile(
 }
 
 async function putSecret(github: GitHub, ref: { owner: string; repo: string }, name: string, value: string) {
-  // The REST secret API requires the repository public key, which is fine here
-  // because the token already has admin access to these repositories.
-  const { key, key_id } = await github.get<{ key: string; key_id: string }>(
-    `/repos/${ref.owner}/${ref.repo}/actions/secrets/public-key`,
-  )
+  const { key, key_id } = await github
+    .get<{ key: string; key_id: string }>(`/repos/${ref.owner}/${ref.repo}/actions/secrets/public-key`)
+    .catch((error: any) => {
+      if (error?.status === 403) {
+        throw new Error(
+          `the credential cannot write secrets in ${ref.owner}/${ref.repo}. ` +
+            "A GitHub App needs the `secrets: write` permission and the installation must be re-approved " +
+            "after the permission is added; a classic token needs the `repo` scope.",
+        )
+      }
+      throw error
+    })
   const sealed = sealSecret(value, key)
   await github.put(`/repos/${ref.owner}/${ref.repo}/actions/secrets/${name}`, {
     encrypted_value: sealed,
@@ -298,6 +330,7 @@ function parseArgs(argv: string[]): InstallOptions {
     token: process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN ?? "",
     secretName: "FREEPI_JWT",
     secretValue: process.env.FREEPI_JWT,
+    extraSecrets: [],
     dryRun: false,
     includeForks: false,
     includeArchived: false,

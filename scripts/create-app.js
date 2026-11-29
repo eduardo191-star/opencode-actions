@@ -19,7 +19,7 @@
  */
 
 import { createServer } from "node:http"
-import { readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs"
+import { readFileSync, writeFileSync, mkdirSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve, dirname } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -140,7 +140,9 @@ async function main() {
 
   console.error(`✓ app ${app.id} (${app.slug}) created`)
 
-  const keyFile = join(mkdtempSync(join(tmpdir(), "opencode-app-")), "app.pem")
+  const keyDir = join(process.env.HOME ?? tmpdir(), ".config", "opencode")
+  mkdirSync(keyDir, { recursive: true })
+  const keyFile = join(keyDir, `app-${app.slug}.pem`)
   writeFileSync(keyFile, app.pem, { mode: 0o600 })
   const credentialsPath = join(root, ".app-credentials.json")
   writeFileSync(
@@ -171,8 +173,6 @@ async function main() {
     await api("OPENCODE_APP_PRIVATE_KEY", app.pem.trim())
     console.error(`✓ secrets OPENCODE_APP_ID and OPENCODE_APP_PRIVATE_KEY written to ${target}`)
   }
-
-  rmSync(dirname(keyFile), { recursive: true, force: true })
 
   console.error(`\n→ install the app on the repositories it should cover:\n\n    https://github.com/apps/${app.slug}/installations/new\n`)
   console.error("  Choose the account and either all repositories (new ones are then covered")
