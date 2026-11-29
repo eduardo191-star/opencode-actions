@@ -257,9 +257,13 @@ export class GitHub {
   }
 
   compare(ref: RepoRef, base: string, head: string) {
-    return this.get<{ files: PullFile[]; commits: { sha: string; commit: { message: string } }[] }>(
-      `/repos/${ref.owner}/${ref.repo}/compare/${base}...${head}`,
-    )
+    return this.get<{
+      status: string
+      ahead_by: number
+      behind_by: number
+      files: PullFile[]
+      commits: { sha: string; commit: { message: string } }[]
+    }>(`/repos/${ref.owner}/${ref.repo}/compare/${base}...${head}`)
   }
 
   // ---------------------------------------------------------------- workflows

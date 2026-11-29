@@ -221,9 +221,20 @@ export async function resolveBase(github: GitHub, repo: RepoRef, config: BotConf
  */
 async function ensureBranchExists(github: GitHub, repo: RepoRef, branch: string, base: string, config: BotConfig) {
   const existing = await github.getRef(repo, branch).catch(() => null)
-  if (existing) return existing.object.sha
   const head = await github.getRef(repo, base).catch(() => null)
-  if (!head) return null
+  if (!head) return existing?.object.sha ?? null
+
+  // An earlier version of this flow created the branch *at* the base, so a
+  // branch can exist with nothing on it. That branch cannot carry a pull
+  // request either, and returning early here would leave the issue with a
+  // branch and no place to look at it — the exact failure the seeding fixes.
+  if (existing) {
+    const ahead = await github
+      .compare(repo, base, branch)
+      .then((result) => result.ahead_by > 0)
+      .catch(() => true)
+    if (ahead) return existing.object.sha
+  }
 
   // The branch starts at a commit of its own, not at the base.
   //
@@ -244,6 +255,11 @@ async function ensureBranchExists(github: GitHub, repo: RepoRef, branch: string,
     .catch(() => null)
 
   const sha = seeded?.sha ?? head.object.sha
+  if (existing) {
+    // Move the empty branch onto the seeded commit rather than recreating it.
+    const moved = await github.updateRef(repo, branch, sha).catch(() => null)
+    return moved ? sha : null
+  }
   const made = await github.createRef(repo, branch, sha).catch(() => null)
   return made ? sha : null
 }

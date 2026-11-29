@@ -723,3 +723,44 @@ test("preparing twice does not open a second pull request", async () => {
   assert.equal(opened, 0)
   assert.ok(!("rejected" in prepared) && prepared.pr?.number === 12)
 })
+
+// ------------------------------------------------- branch with no commits
+
+// An earlier flow created the branch *at* the base. GitHub refuses a pull
+// request for such a branch, so preparation returned early with a branch and no
+// place to look at the work — the issue looked untouched.
+test("a branch that exists but is empty is seeded before the pull request", async () => {
+  const calls: string[] = []
+  const github = {
+    getRepository: async () => ({ default_branch: "master" }),
+    getRef: async (_ref: unknown, branch: string) => {
+      calls.push(`getRef ${branch}`)
+      return { object: { sha: branch === "master" ? "base" : "empty" } }
+    },
+    compare: async () => ({ status: "identical", ahead_by: 0, behind_by: 0, files: [], commits: [] }),
+    createCommit: async () => ({ sha: "seeded" }),
+    updateRef: async (_ref: unknown, branch: string, sha: string) => {
+      calls.push(`updateRef ${branch} ${sha}`)
+      return {}
+    },
+    createRef: async () => {
+      calls.push("createRef")
+      return {}
+    },
+    paginate: async () => [],
+    createPull: async (_ref: unknown, pull: any) => {
+      calls.push(`createPull ${pull.head}`)
+      return { number: 4, html_url: "u" }
+    },
+  } as any
+
+  const prepared = await prepareWork(
+    { github, repo: { owner: "o", repo: "r" }, config: DEFAULT_CONFIG },
+    { issueNumber: 6, title: "Doenload", body: "" },
+  )
+
+  assert.ok(!("rejected" in prepared))
+  assert.ok(calls.includes("updateRef opencode/issue-6-doenload seeded"))
+  assert.ok(!calls.includes("createRef"))
+  assert.ok(calls.includes("createPull opencode/issue-6-doenload"))
+})
