@@ -265,7 +265,11 @@ ${workflowPermissions({ contents: "write" })}
 
 concurrency:
   # One run per pull request or issue thread; a newer one replaces the older.
-  group: opencode-\${{ github.event.client_payload.payload.pull_request.number || github.event.pull_request.number || github.event.issue.number || github.run_id }}
+  # One run per thread, and a newer one replaces it. The fallback used to be
+  # run_id, which is unique per run, so it never grouped anything: three
+  # deliveries for one issue ran three times side by side. Every event the worker
+  # sends carries the repository, so that is the fallback now.
+  group: opencode-\${{ github.event.client_payload.payload.pull_request.number || github.event.client_payload.payload.issue.number || github.event.client_payload.payload.repository.full_name || github.repository }}
   cancel-in-progress: true
 
 jobs:

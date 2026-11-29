@@ -3,7 +3,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { BotConfig } from "./config.js"
 import { bot, feature, permission } from "./config.js"
-import { compileConfig, repoFacts, type TaskMode } from "./compile.js"
+import { agentForMode, compileConfig, repoFacts, type TaskMode } from "./compile.js"
 import { GitHub, repoFromEnv, type Issue, type PullFile, type PullRequest, type WorkflowRun } from "./github.js"
 import { runOpencode, createRenderer, readResult, type RunResult } from "./runner.js"
 import {
@@ -31,6 +31,7 @@ import { helpText, canRun, parseInvocation, type ActorContext } from "./commands
 import { findPullForBranch, implementIssue, issueFromText, workBranch } from "./implement.js"
 import { closeLinkedIssues, commentMerge, mergeWithReason, react, REACTIONS, subjectFor } from "./signals.js"
 import { reviewThreadPrompt, replyToReviewThread, threadContext, wantsFix } from "./review-thread.js"
+import { parseOverrides, resolveModel, type RequestOverrides } from "./overrides.js"
 
 export interface Context {
   github: GitHub
@@ -250,11 +251,22 @@ export function rightSideLines(patch: string): Set<number> {
 
 // --------------------------------------------------------------------- issues
 
-export async function handleIssue(ctx: Context, number: number, mode: "triage" | "answer" | "implement") {
+export async function handleIssue(
+  ctx: Context,
+  number: number,
+  mode: "triage" | "answer" | "implement",
+  options: { overrides?: RequestOverrides; followUp?: string } = {},
+) {
   const { github, repo, config } = ctx
   if (!feature(config, "issues")) return { skipped: true }
   const issue = await github.getIssue(repo, number)
   if (issue.pull_request) return { skipped: true, reason: "this is a pull request" }
+
+  // Say it was received before doing anything slow. A new issue that sits for
+  // three minutes with no acknowledgement reads as a bot that did not notice.
+  if (mode === "implement") {
+    await react(github, repo, subjectFor({ number, isPull: false }), REACTIONS.accepted)
+  }
 
   const comments = await github.paginate<{ user: { login: string }; body: string }>(
     `/repos/${repo.owner}/${repo.repo}/issues/${number}/comments?per_page=100`,
@@ -271,22 +283,22 @@ export async function handleIssue(ctx: Context, number: number, mode: "triage" |
     repo: `${repo.owner}/${repo.repo}`,
     number: issue.number,
     title: issue.title,
-    body: issue.body ?? "",
+    body: options.followUp ? `${issue.body ?? ""}\n\n## Requested change\n\n${options.followUp}` : (issue.body ?? ""),
     labels: issue.labels.map((label) => label.name),
     comments: discussion,
     facts: repoFacts(await listRootFiles(ctx)),
     mode,
   })
 
-  const result = await runWithPrompt(ctx, mode === "implement" ? "implement" : "issues", prompt, compiled.content)
+  const result = await runWithPrompt(ctx, mode === "implement" ? "implement" : "issues", prompt, compiled.content, options.overrides)
   const parsed = result.resultJson as any
 
   if (mode === "implement" && parsed?.fixable !== false) {
     const done = await implementIssue(
       { github, repo, config, workspace: ctx.workspace, log: ctx.log },
-      { issueNumber: number, title: issue.title, body: issue.body ?? "", requestId: number },
+      { issueNumber: number, title: issue.title, body: issue.body ?? "", requestId: number, followUp: options.followUp },
       async (implementPrompt) => {
-        const again = await runWithPrompt(ctx, "implement", implementPrompt, compiled.content)
+        const again = await runWithPrompt(ctx, "implement", implementPrompt, compiled.content, options.overrides)
         return { text: again.text, resultJson: again.resultJson, model: compiled.model, cost: again.cost }
       },
     )
@@ -418,7 +430,13 @@ export async function handleComment(
   },
 ) {
   const { github, repo, config } = ctx
-  const invocation = parseCommandBody(ctx.config, input.body)
+
+  // `@provider/model#level` and `--model` / `--reasoning` in the message apply
+  // to this request only. They are removed before parsing so `@x/y` is never
+  // mistaken for a mention, and before the prompt so the model is not asked to
+  // explain its own flag.
+  const overrides = parseOverrides(input.body)
+  const invocation = parseCommandBody(ctx.config, overrides.text)
   if (!invocation) return { skipped: true }
 
   const actor: ActorContext = { login: input.actor, permission: input.permission, teams: input.teams }
@@ -437,6 +455,13 @@ export async function handleComment(
   // between "working" and "ignored".
   const subject = subjectFor({ number: input.issueNumber, isPull: input.kind === "pull_request", commentId: input.commentId })
   await react(github, repo, subject, REACTIONS.accepted)
+
+  if (overrides.model || overrides.reasoning) {
+    // Logged on both sides: the run log says which model answered, and the
+    // comment gets a line only if the request names one explicitly — a silent
+    // override would make two answers that differ impossible to explain.
+    ctx.log(`overrides: model=${overrides.model ?? "(configured)"} reasoning=${overrides.reasoning ?? "(configured)"}`)
+  }
 
   if (invocation.command === "help") {
     await github.comment(repo, input.issueNumber, helpText(config))
@@ -538,9 +563,19 @@ export async function handleComment(
     return describePull(ctx, input.issueNumber)
   }
 
-  // Everything else is an agent task: explain, fix, test, docs, triage, answer, implement.
+  // `implement` is its own flow: branch, draft pull request, commits. It used to
+  // run a generic command pass first and then the implementer, so the agent read
+  // the same issue twice and the first run's output was thrown away.
+  if (invocation.command === "implement") {
+    return handleIssue(ctx, input.issueNumber, "implement", {
+      overrides,
+      followUp: invocation.args.join(" ") || undefined,
+    })
+  }
+
+  // Everything else is an agent task: explain, fix, test, docs, triage, answer.
   const issue = await github.getIssue(repo, input.issueNumber)
-  const mode: TaskMode = invocation.command === "implement" ? "implement" : "commands"
+  const mode: TaskMode = "commands"
   const compiled = compileConfig(config, { mode })
   const prompt = commandPrompt({
     config,
@@ -549,28 +584,12 @@ export async function handleComment(
     repo: `${repo.owner}/${repo.repo}`,
     target: input.kind === "pull_request" ? `pull request #${input.issueNumber}` : `issue #${input.issueNumber}`,
     actor: input.actor,
-    body: input.body,
+    body: overrides.text,
     context: `${issue.title}\n\n${issue.body ?? ""}\n\nFiles: ${(await listRootFiles(ctx)).slice(0, 200).join(", ")}`,
   })
 
-  const result = await runWithPrompt(ctx, mode, prompt, compiled.content)
+  const result = await runWithPrompt(ctx, mode, prompt, compiled.content, overrides)
 
-  if (invocation.command === "implement") {
-    const done = await implementIssue(
-      { github, repo, config, workspace: ctx.workspace, log: ctx.log },
-      { issueNumber: input.issueNumber, title: issue.title, body: issue.body ?? "", requestId: input.issueNumber },
-      async (implementPrompt) => {
-        const again = await runWithPrompt(ctx, "implement", implementPrompt, compiled.content)
-        return { text: again.text, resultJson: again.resultJson, model: compiled.model, cost: again.cost }
-      },
-    )
-    if (permission(config, "comment") === "allow" && !done.pr) {
-      await github.comment(repo, input.issueNumber, `I could not make the change.
-
-${result.text.slice(0, 4000)}`)
-    }
-    return done
-  }
 
   if (permission(config, "comment") === "allow") {
     await github.comment(repo, input.issueNumber, commandReplyBody(config, result.text, { actor: input.actor, command: invocation.command }))
@@ -689,10 +708,18 @@ export async function describePull(ctx: Context, number: number) {
 
 // ------------------------------------------------------------------- helpers
 
-async function runWithPrompt(ctx: Context, mode: TaskMode, prompt: string, content: Record<string, unknown>) {
+async function runWithPrompt(
+  ctx: Context,
+  mode: TaskMode,
+  prompt: string,
+  content: Record<string, unknown>,
+  overrides?: RequestOverrides,
+) {
   const resultPath = join(tmpdir(), `opencode-result-${Date.now()}.json`)
   const env = { ...process.env, OPENCODE_RESULT_FILE: resultPath } as Record<string, string>
-  const model = typeof content.model === "string" ? content.model : undefined
+  const configured = typeof content.model === "string" ? content.model : undefined
+  // A model named in the message wins over the configured one for this run only.
+  const model = resolveModel(configured, overrides ?? { text: "" })
 
   ctx.log(`opencode run (${mode})${model ? ` with ${model}` : ""}`)
   let result = await runOpencode({
@@ -700,7 +727,9 @@ async function runWithPrompt(ctx: Context, mode: TaskMode, prompt: string, conte
     cwd: ctx.workspace,
     config: content,
     model,
-    agent: "opencode-bot",
+    // The agent follows the task, so a review runs as a reviewer with no writing
+    // tool rather than as the general bot.
+    agent: agentForMode(mode),
     auto: true,
     env,
     live: feature(ctx.config, "live_log"),

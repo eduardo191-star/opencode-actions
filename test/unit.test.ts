@@ -8,6 +8,7 @@ import { assigneeIsBot } from "../dist/actions.js"
 import { isGeneratedArtifact, withSkipCi } from "../dist/git.js"
 import { createRenderer } from "../dist/runner.js"
 import { subjectFor } from "../dist/signals.js"
+import { parseOverrides, resolveModel } from "../dist/overrides.js"
 import { compileConfig, buildPermissionRules } from "../dist/compile.js"
 import { buildInlineComments, rightSideLines, matchGlob, tail } from "../dist/actions.js"
 import { assertWorkflowWrites, assertBranchWrites, PermissionError } from "../dist/git.js"
@@ -571,4 +572,48 @@ test("a command's reaction targets its comment", () => {
   const onIssue = subjectFor({ number: 3, isPull: true })
   assert.equal(onIssue.kind, "pull")
   assert.equal(onIssue.commentId, undefined)
+})
+
+// ------------------------------------------------------------------ overrides
+
+// A model named in the message applies to that request only: the same diff read
+// by a cheaper model first and the deepest reasoning later is two requests, and
+// editing the config repository to say so costs a commit.
+test("a model can be named in the command", () => {
+  const at = parseOverrides("/bot review @free-pi/deepseek-v4-pro#high")
+  assert.equal(at.model, "free-pi/deepseek-v4-pro")
+  assert.equal(at.reasoning, "high")
+  assert.equal(at.text, "/bot review")
+
+  const flag = parseOverrides("/bot review --model free-pi/deepseek-v4-pro --reasoning low")
+  assert.equal(flag.model, "free-pi/deepseek-v4-pro")
+  assert.equal(flag.reasoning, "low")
+  assert.equal(flag.text, "/bot review")
+})
+
+test("only the reasoning level can be changed", () => {
+  const only = parseOverrides("/bot explain the guard --reasoning max")
+  assert.equal(only.model, undefined)
+  assert.equal(only.reasoning, "max")
+  assert.equal(only.text, "/bot explain the guard")
+})
+
+// Prose is prose: a mention is not a model, and neither is an email address.
+test("a mention that is not a model is left in the message", () => {
+  const text = "hey @someone please check this"
+  const parsed = parseOverrides(text)
+  assert.equal(parsed.model, undefined)
+  assert.equal(parsed.text, text)
+})
+
+test("a nonsense reasoning level is not accepted", () => {
+  const parsed = parseOverrides("/bot review --reasoning extreme")
+  assert.equal(parsed.reasoning, undefined)
+})
+
+test("an override resolves against the configured model", () => {
+  const configured = "free-pi/deepseek-v4.1-flash#max"
+  assert.equal(resolveModel(configured, parseOverrides("/bot review --reasoning low")), "free-pi/deepseek-v4.1-flash#low")
+  assert.equal(resolveModel(configured, parseOverrides("/bot review @x/y")), "x/y#max")
+  assert.equal(resolveModel(configured, parseOverrides("/bot review")), configured)
 })

@@ -67,6 +67,8 @@ export interface ImplementOptions {
   body: string
   /** Run id or comment id, so a reply can be posted where the request was made. */
   requestId?: number
+  /** Extra instruction from the command that asked for this pass. */
+  followUp?: string
 }
 
 /**
@@ -93,7 +95,19 @@ export async function implementIssue(ctx: {
   }
   assertBranchWrites(config, branch)
 
-  const existing = await findPullForBranch(github, repo, branch)
+  let existing = await findPullForBranch(github, repo, branch)
+
+  // The branch and the pull request exist before the agent writes anything.
+  //
+  // Copilot's flow is visible from the issue: a work branch, a draft pull
+  // request, then commits landing on it. Doing it in the other order means the
+  // issue sits untouched for the length of a run with nothing to point at, and
+  // a run that fails leaves no trace of what it was doing.
+  if (!existing) {
+    existing = await openWorkPull(github, repo, branch, base, options)
+    if (existing) ctx.log(`draft PR #${existing.number} opened for #${options.issueNumber}`)
+  }
+
   const prompt = implementPrompt(options, branch, base, existing ? existing.number : null)
   const result = await run(prompt)
 
@@ -145,6 +159,60 @@ export async function implementIssue(ctx: {
   return { branch, pr: pull.number, model: result.model, cost: result.cost }
 }
 
+/**
+ * Create the branch from the base, if it is not there yet.
+ *
+ * Split from `ensureBranch` because the PR has to point at a real ref: the
+ * commit that fills it comes later, from the agent.
+ */
+async function ensureBranchExists(github: GitHub, repo: RepoRef, branch: string, base: string) {
+  if (await github.getRef(repo, branch).catch(() => null)) return
+  const head = await github.getRef(repo, base).catch(() => null)
+  if (head) await github.createRef(repo, branch, head.object.sha).catch(() => null)
+}
+
+/**
+ * The draft pull request an issue starts with.
+ *
+ * A draft, because the work is not ready: it runs none of the repository's
+ * workflows and it stays out of the review queue until the agent has committed
+ * something worth reading. The description says where it is going; the first
+ * commit rewrites it from the diff.
+ */
+async function openWorkPull(
+  github: GitHub,
+  repo: RepoRef,
+  branch: string,
+  base: string,
+  options: ImplementOptions,
+) {
+  if ((await github.getRef(repo, branch).catch(() => null)) === null) return null
+  try {
+    const pull = await github.createPull(repo, {
+      title: options.title.slice(0, 200),
+      head: branch,
+      base,
+      body: [
+        `Closes #${options.issueNumber}`,
+        "",
+        `Working on this in a separate branch. Commits land here; the description is rewritten from the diff once there is one.`,
+        options.followUp ? `\n### This pass\n\n${options.followUp}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n"),
+      draft: true,
+    })
+    return { number: pull.number, url: pull.html_url }
+  } catch (error: any) {
+    // An existing open PR for the same head is not an error, it is the state we
+    // wanted; anything else is logged and the run continues without one.
+    const reopened = await findPullForBranch(github, repo, branch)
+    if (reopened) return reopened
+    console.error(`could not open a pull request for ${branch}: ${error?.message ?? error}`)
+    return null
+  }
+}
+
 /** The PR a branch already has open, if any. */
 export async function findPullForBranch(github: GitHub, repo: RepoRef, branch: string) {
   const pulls = await github.paginate<any>(
@@ -189,17 +257,30 @@ async function ensureBranch(
   await push(workspace, branch, config)
 }
 
+/**
+ * The pull request body, written from the change rather than from the issue.
+ *
+ * It has to say three things a reviewer needs before opening the diff: which
+ * issue it closes, what the change actually does, and what was verified. The
+ * issue's own text is not repeated — it is one click away and would go stale the
+ * moment the implementation differs from what was asked.
+ */
 function pullBody(options: ImplementOptions, json: any, text: string) {
-  const summary = json?.summary ?? text.trim()
-  const changes = Array.isArray(json?.changes) && json.changes.length ? json.changes.map((c: string) => `- ${c}`).join("\n") : ""
-  const tests = json?.tests ? `\n## Tests\n\n${json.tests}\n` : ""
+  const summary = String(json?.summary ?? text ?? "").trim()
+  const changes = Array.isArray(json?.changes) && json.changes.length
+    ? json.changes.map((change: string) => `- ${String(change).trim()}`).join("\n")
+    : ""
+  const tests = json?.tests ? `\n### Verification\n\n${json.tests}\n` : ""
+  const followUp = options.followUp ? `\n### This pass\n\n${options.followUp}\n` : ""
+
   return [
     `Closes #${options.issueNumber}`,
     "",
     summary || `Implements #${options.issueNumber}.`,
-    changes ? `\n## What changed\n\n${changes}` : "",
+    followUp,
+    changes ? `\n### What changed\n\n${changes}` : "",
     tests,
-    "\n---\nGenerated by the bot from the issue. Push to this branch, or ask for another pass, and the description is rewritten from the diff.",
+    "\n---\nWritten from the diff by the bot. Comment on the branch or ask for another pass and this description is rewritten to match.",
   ]
     .filter(Boolean)
     .join("\n")
@@ -210,6 +291,7 @@ function implementPrompt(options: ImplementOptions, branch: string, base: string
 
 Branch: \`${branch}\` (already checked out; the base is \`${base}\`)
 ${prNumber ? `Pull request: #${prNumber} (open — this is another pass on the same work)` : ""}
+${options.followUp ? `## This pass was asked for\n\n${options.followUp}` : ""}
 
 ## Issue
 
