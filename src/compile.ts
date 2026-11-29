@@ -83,8 +83,28 @@ export function compileConfig(
       ],
     }
   }
+  // The built-in `build` agent, configured the way this bot runs: it is the
+  // agent the runtime ships, so a repository that works under normal OpenCode
+  // works here too. Its model and permissions follow the `implement` task, which
+  // is what "build" means in this context — read, write, run the project's
+  // checks — and never looser than the bot's own GitHub permissions allow.
+  if (!agents.build || !isPreservedAgent(agents.build)) {
+    const existingBuild = agents.build ?? {}
+    const { permissions: _b, system: _bs, ...buildRest } = existingBuild
+    agents.build = {
+      description: AGENT_DESCRIPTIONS.build,
+      mode: "primary",
+      ...buildRest,
+      model: existingBuild.model ?? model,
+      permissions: [
+        ...(Array.isArray(existingBuild.permissions) ? existingBuild.permissions : []),
+        ...buildPermissionRules(config, "implement"),
+      ],
+    }
+  }
+
   oc.agents = agents
-  const agentName = agentForMode(options.mode)
+  const agentName = agentForMode(options.mode, config)
   oc.default_agent = agentName
 
   // ------------------------------------------------------------ MCP servers
@@ -144,6 +164,10 @@ export function compileConfig(
  * never writes — a guarantee that is only as strong as every agent it can spawn.
  */
 export const TASK_MODES: Record<string, "primary" | "subagent" | "all"> = {
+  // The task agents are the built-in `build` agent with a narrower tool set, not
+  // lookalikes written from scratch. A repository that behaves correctly under
+  // `build` behaves correctly here: same tools, same shell, same reading of the
+  // workspace. What changes per task is what the task may *do*.
   "opencode-review": "primary",
   "opencode-issues": "primary",
   "opencode-autofix": "primary",
@@ -176,6 +200,7 @@ export const SUBAGENTS: Record<string, string[]> = {
 }
 
 const AGENT_DESCRIPTIONS: Record<string, string> = {
+  build: "The default coding agent, in the shape this bot configures it.",
   "opencode-review": "Reviews a pull request and posts inline suggestions. Cannot write files.",
   "opencode-issues": "Reads an issue, diagnoses it and proposes a plan. Cannot write files.",
   "opencode-autofix": "Repairs a failing workflow in a work branch.",
@@ -204,9 +229,19 @@ const DEFAULT_STEPS: Record<string, number> = {
   "opencode-reviewer": 12,
 }
 
-/** The agent a task runs as. */
-export function agentForMode(mode: TaskMode): string {
-  return `opencode-${mode === "issues" ? "issues" : mode}`
+/**
+ * The agent a task runs as.
+ *
+ * `bot.task_agents` can name another one — `build`, or an agent the repository
+ * defines itself — because a repository may want the full coding agent for
+ * implementation. The tool permissions are still compiled from the task, so the
+ * choice changes the prompt and the tool set's starting point, not the bot's
+ * GitHub permissions.
+ */
+export function agentForMode(mode: TaskMode, config?: BotConfig): string {
+  const chosen = config?.bot?.task_agents?.[mode]
+  if (chosen) return chosen
+  return `opencode-${mode}`
 }
 
 /** A user-defined agent of the same name is theirs; do not overwrite it. */

@@ -158,7 +158,14 @@ export function routingDecision(event, payload, options = {}) {
   }
 
   if (event === "pull_request") {
-    if (payload?.pull_request?.draft) return { run: false, reason: "draft" }
+    // A draft is not a reason to skip on its own: a pull request the bot opened
+    // is a draft *by design*, and `ready_for_review` is the moment a person says
+    // it is worth reading. Skipping the draft skips the transition that matters.
+    // A plain `opened` of a draft is still skipped — nothing has been written
+    // there yet — and the CLI enforces that distinction with `review.draft`.
+    const draft = payload?.pull_request?.draft === true
+    const becameReady = action === "ready_for_review" || action === "synchronize"
+    if (draft && !becameReady) return { run: false, reason: "draft" }
     if (repo?.default_branch && payload?.pull_request?.base?.ref !== repo.default_branch) {
       return { run: false, reason: "pull request does not target the default branch" }
     }

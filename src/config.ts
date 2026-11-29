@@ -212,6 +212,20 @@ export interface BotLayer {
   /** Run this command list in a scratch branch before pushing anything. */
   pre_commit_checks?: string[]
   /**
+   * Run a task as a different agent than the generated one.
+   *
+   * The generated agents are the built-in `build` agent with a narrower tool set.
+   * A repository that wants the full coding agent for `implement` — or a
+   * hand-written agent of its own, defined under `opencode.agents` — names it
+   * here. The tool permissions are still the task's, so naming an agent does not
+   * grant it anything the bot's GitHub permissions do not allow.
+   *
+   *     task_agents:
+   *       implement: build
+   *       review: opencode-review
+   */
+  task_agents?: Partial<Record<"review" | "issues" | "autofix" | "commands" | "describe" | "implement", string>>
+  /**
    * Let the repository's own workflows run for commits the bot makes.
    *
    * Off by default, because a bot commit is not a person asking for CI: every

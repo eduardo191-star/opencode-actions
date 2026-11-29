@@ -860,3 +860,39 @@ test("every way of naming the bot starts a run", async () => {
   // A different product's bot is not this bot.
   assert.equal(parseInvocation("@dependabot implementa el cambio", cfg), null)
 })
+
+// ------------------------------------------------------------- the build agent
+
+// The task agents were written from scratch, and a repository that behaves under
+// OpenCode's own `build` agent did not behave here. `build` is compiled too, so
+// the default coding agent exists and uses this bot's permissions.
+test("the build agent is compiled with the task permissions", async () => {
+  const { compileConfig, agentForMode } = await import("../dist/compile.js")
+  const compiled = compileConfig(DEFAULT_CONFIG, { mode: "implement" })
+
+  const build = (compiled.content as any).agents.build
+  assert.ok(build, "build agent missing")
+  assert.equal(build.mode, "primary")
+  // It may edit, because the implementer may; it may not push to the default
+  // branch, because the bot may not.
+  const effects = (action: string) =>
+    build.permissions.filter((rule: any) => rule.action === action).map((rule: any) => rule.effect)
+  assert.ok(effects("write").includes("allow"))
+  assert.ok(effects("subagent").includes("deny"))
+
+  // A repository may choose it explicitly.
+  const chosen = { ...DEFAULT_CONFIG, bot: { ...DEFAULT_CONFIG.bot, task_agents: { implement: "build" } } } as any
+  assert.equal(agentForMode("implement", chosen), "build")
+  assert.equal(agentForMode("implement", DEFAULT_CONFIG), "opencode-implement")
+})
+
+// A draft pull request that receives commits is the bot's own work landing.
+// Waiting for "ready for review" delivers the review after the work is done.
+test("a push to a draft is reviewed", async () => {
+  const { routingDecision } = await import("../webhook/worker.js")
+  const payload = { pull_request: { draft: true, base: { ref: "master" } }, repository: { default_branch: "master" } }
+
+  assert.equal(routingDecision("pull_request", { ...payload, action: "opened" }, {}).run, false)
+  assert.equal(routingDecision("pull_request", { ...payload, action: "synchronize" }, {}).run, true)
+  assert.equal(routingDecision("pull_request", { ...payload, action: "ready_for_review" }, {}).run, true)
+})

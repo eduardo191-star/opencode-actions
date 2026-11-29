@@ -861,8 +861,9 @@ async function runWithPrompt(
     config: content,
     model,
     // The agent follows the task, so a review runs as a reviewer with no writing
-    // tool rather than as the general bot.
-    agent: agentForMode(mode),
+    // tool rather than as the general bot. `bot.task_agents` can name another
+    // one; the compiled permissions still belong to the task.
+    agent: agentForMode(mode, ctx.config),
     auto: true,
     env,
     live: feature(ctx.config, "live_log"),
@@ -1186,7 +1187,16 @@ export async function dispatch(ctx: Context, event: EventName, payload: any, tri
     case "pull_request": {
       const action = payload.action
       if (!["opened", "reopened", "synchronize", "ready_for_review"].includes(action)) return { skipped: true }
-      return reviewPullRequest(ctx, { prNumber: payload.pull_request.number })
+
+      // A draft the bot opened exists to accumulate commits. Waiting for the
+      // author to mark it ready means the review arrives after the work is
+      // finished, which is the one moment it is no longer useful. A push to a
+      // draft is the bot's own branch moving: review what landed.
+      const pushingDraft = action === "synchronize" && payload.pull_request.draft === true
+      return reviewPullRequest(ctx, {
+        prNumber: payload.pull_request.number,
+        requested: pushingDraft || undefined,
+      })
     }
     case "issue_comment": {
       if (payload.action !== "created") return { skipped: true }
