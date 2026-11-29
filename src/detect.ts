@@ -303,7 +303,7 @@ jobs:
         with:
           event: \${{ github.event.client_payload.event || github.event_name }}
           github-token: \${{ secrets.GITHUB_TOKEN }}
-          payload: \${{ github.event_name == 'repository_dispatch' && format('{0}/event.json', runner.temp) || '' }}
+          payload: \${{ github.event_name == 'repository_dispatch' && format('{0}/event.json', runner.temp) || github.event_path }}
 ${common}
 ${APP_CREDENTIAL_WITH}
         env:
