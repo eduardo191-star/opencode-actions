@@ -1,0 +1,527 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/eduardo191-star/opencode-actions/schemas/opencode-actions.schema.json",
+  "title": "opencode-actions configuration",
+  "description": "GitHub bot configuration for OpenCode. The `bot` block controls GitHub behaviour; the `opencode` block is forwarded verbatim to OpenCode.",
+  "type": "object",
+  "required": [
+    "version"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "version": {
+      "const": 1
+    },
+    "bot": {
+      "$ref": "#/$defs/bot"
+    },
+    "opencode": {
+      "type": "object",
+      "description": "OpenCode configuration, forwarded without translation. Any field accepted by OpenCode is accepted here.",
+      "properties": {
+        "$schema": {
+          "description": "Forwarded to OpenCode as `$schema`."
+        },
+        "agents": {
+          "description": "Forwarded to OpenCode as `agents`."
+        },
+        "automations": {
+          "description": "Forwarded to OpenCode as `automations`."
+        },
+        "commands": {
+          "description": "Forwarded to OpenCode as `commands`."
+        },
+        "compaction": {
+          "description": "Forwarded to OpenCode as `compaction`."
+        },
+        "default_agent": {
+          "description": "Forwarded to OpenCode as `default_agent`."
+        },
+        "enterprise": {
+          "description": "Forwarded to OpenCode as `enterprise`."
+        },
+        "experimental": {
+          "description": "Forwarded to OpenCode as `experimental`."
+        },
+        "formatter": {
+          "description": "Forwarded to OpenCode as `formatter`."
+        },
+        "instructions": {
+          "description": "Forwarded to OpenCode as `instructions`."
+        },
+        "lsp": {
+          "description": "Forwarded to OpenCode as `lsp`."
+        },
+        "mcp": {
+          "description": "Forwarded to OpenCode as `mcp`."
+        },
+        "media": {
+          "description": "Forwarded to OpenCode as `media`."
+        },
+        "model": {
+          "description": "Forwarded to OpenCode as `model`."
+        },
+        "permissions": {
+          "description": "Forwarded to OpenCode as `permissions`."
+        },
+        "plugins": {
+          "description": "Forwarded to OpenCode as `plugins`."
+        },
+        "policies": {
+          "description": "Forwarded to OpenCode as `policies`."
+        },
+        "providers": {
+          "description": "Forwarded to OpenCode as `providers`."
+        },
+        "references": {
+          "description": "Forwarded to OpenCode as `references`."
+        },
+        "share": {
+          "description": "Forwarded to OpenCode as `share`."
+        },
+        "shell": {
+          "description": "Forwarded to OpenCode as `shell`."
+        },
+        "skills": {
+          "description": "Forwarded to OpenCode as `skills`."
+        },
+        "snapshots": {
+          "description": "Forwarded to OpenCode as `snapshots`."
+        },
+        "timezone": {
+          "description": "Forwarded to OpenCode as `timezone`."
+        },
+        "tool_output": {
+          "description": "Forwarded to OpenCode as `tool_output`."
+        },
+        "update": {
+          "description": "Forwarded to OpenCode as `update`."
+        },
+        "username": {
+          "description": "Forwarded to OpenCode as `username`."
+        },
+        "warming": {
+          "description": "Forwarded to OpenCode as `warming`."
+        },
+        "watcher": {
+          "description": "Forwarded to OpenCode as `watcher`."
+        },
+        "websearch": {
+          "description": "Forwarded to OpenCode as `websearch`."
+        },
+        "worktree": {
+          "description": "Forwarded to OpenCode as `worktree`."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "$defs": {
+    "gate": {
+      "type": "string",
+      "enum": [
+        "allow",
+        "ask",
+        "deny"
+      ]
+    },
+    "bot": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Display name in comments and commits."
+        },
+        "emoji": {
+          "type": "string"
+        },
+        "base_branch": {
+          "type": "string"
+        },
+        "write": {
+          "type": "boolean",
+          "description": "Master switch for write operations."
+        },
+        "protected_branches": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "templates": {
+          "type": "object",
+          "properties": {
+            "header": {
+              "type": "string"
+            },
+            "footer": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "commit_trailer": {
+          "type": "string"
+        },
+        "pre_commit_checks": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "labels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "features": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "pull_request_review": {
+              "type": "boolean"
+            },
+            "commit_review": {
+              "type": "boolean"
+            },
+            "issues": {
+              "type": "boolean"
+            },
+            "comment_commands": {
+              "type": "boolean"
+            },
+            "workflow_autofix": {
+              "type": "boolean"
+            },
+            "summary": {
+              "type": "boolean"
+            },
+            "live_log": {
+              "type": "boolean"
+            },
+            "review_comments": {
+              "type": "boolean"
+            },
+            "describe": {
+              "type": "boolean"
+            }
+          }
+        },
+        "permissions": {
+          "type": "object",
+          "description": "GitHub capabilities. Distinct from OpenCode's tool permission ruleset.",
+          "additionalProperties": false,
+          "properties": {
+            "push_default_branch": {
+              "$ref": "#/$defs/gate"
+            },
+            "push_pr_branch": {
+              "$ref": "#/$defs/gate"
+            },
+            "manage_branches": {
+              "$ref": "#/$defs/gate"
+            },
+            "manage_issues": {
+              "$ref": "#/$defs/gate"
+            },
+            "manage_pull_requests": {
+              "$ref": "#/$defs/gate"
+            },
+            "merge_pull_requests": {
+              "$ref": "#/$defs/gate"
+            },
+            "merge_protected": {
+              "$ref": "#/$defs/gate"
+            },
+            "edit_workflows": {
+              "$ref": "#/$defs/gate"
+            },
+            "run_commands": {
+              "$ref": "#/$defs/gate"
+            },
+            "read_secrets": {
+              "$ref": "#/$defs/gate"
+            },
+            "manage_repository": {
+              "$ref": "#/$defs/gate"
+            },
+            "comment": {
+              "$ref": "#/$defs/gate"
+            },
+            "force_push": {
+              "$ref": "#/$defs/gate"
+            }
+          }
+        },
+        "model": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "provider/model or provider/model#variant"
+            },
+            "reasoning": {
+              "type": "string",
+              "enum": [
+                "minimal",
+                "low",
+                "medium",
+                "high",
+                "max"
+              ]
+            },
+            "fallback": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "tasks": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "review": {
+                  "type": "string"
+                },
+                "issues": {
+                  "type": "string"
+                },
+                "autofix": {
+                  "type": "string"
+                },
+                "commands": {
+                  "type": "string"
+                },
+                "describe": {
+                  "type": "string"
+                },
+                "implement": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "review": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "include": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "exclude": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "on_findings": {
+              "type": "string",
+              "enum": [
+                "off",
+                "comment",
+                "request_changes",
+                "comment_and_request_changes",
+                "approve"
+              ],
+              "default": "comment",
+              "description": "Default is comment: the review posts suggestions the author can accept."
+            },
+            "approve_when_clean": {
+              "type": "boolean",
+              "default": false
+            },
+            "min_severity": {
+              "type": "string",
+              "enum": [
+                "info",
+                "low",
+                "medium",
+                "high",
+                "critical"
+              ],
+              "default": "low"
+            },
+            "max_comments": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "suggestions": {
+              "type": "boolean",
+              "default": true
+            },
+            "max_file_kb": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "max_diff_kb": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "ignore_titles": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "skip_labels": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "require_labels": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "instructions": {
+              "type": "string"
+            },
+            "draft": {
+              "type": "boolean",
+              "default": false
+            }
+          }
+        },
+        "autofix": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "on_failure": {
+              "type": "boolean"
+            },
+            "max_files": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "open_pr": {
+              "type": "boolean"
+            },
+            "branch_prefix": {
+              "type": "string"
+            },
+            "workflows": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "ignore_workflows": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "rerun": {
+              "type": "boolean"
+            }
+          }
+        },
+        "commands": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "prefix": {
+              "type": "string",
+              "default": "/bot"
+            },
+            "enabled": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "allow_users": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "allow_teams": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "admins": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "min_permission": {
+              "type": "string",
+              "enum": [
+                "read",
+                "triage",
+                "write",
+                "maintain",
+                "admin"
+              ]
+            }
+          }
+        },
+        "secrets": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "env": {
+              "type": "object",
+              "description": "Environment variable name -> GitHub secret name.",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "providers": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "method": {
+                    "type": "string"
+                  },
+                  "token_env": {
+                    "type": "string"
+                  },
+                  "answers": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "describe": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "on_open": {
+              "type": "boolean"
+            },
+            "sections": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

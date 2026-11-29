@@ -1,0 +1,266 @@
+# opencode-actions
+
+A GitHub bot built on [OpenCode](https://opencode.ai). It reviews pull requests, triages and
+implements issues, fixes failing workflows, answers comment commands and exposes GitHub as
+MCP tools to the agent. Reviews post inline `suggestion` blocks the author applies with one
+click; the bot never pushes during a review.
+
+```yaml
+- uses: eduardo191-star/opencode-actions@v1
+  with:
+    github-token: ${{ secrets.GITHUB_TOKEN }}
+    config-repo: my-org/bot-config
+```
+
+## What it does
+
+| Capability | Trigger | What happens |
+|---|---|---|
+| **PR review** | `pull_request` opened / updated / ready | Inline comments with `suggestion` blocks. Never edits, approves or pushes by default. |
+| **Issue triage** | `issues` opened | Severity, labels, a reproduction verdict and a plan. |
+| **Issue answer** | `/bot answer` | A grounded answer citing `file:line`. |
+| **Issue implementation** | `/bot implement` | Makes the change, commits it, opens a PR. |
+| **Workflow autofix** | `workflow_run` failed | Diagnoses the failure and opens a fix PR. |
+| **Comment commands** | `issue_comment` | `/bot review`, `fix`, `explain`, `test`, `docs`, `describe`, `triage`, `answer`, `merge`, `close`, `reopen`, `label`, `assign`, `implement`, `help`. |
+| **PR description** | `/bot describe` | Rewrites the body from the real diff. |
+| **MCP tools** | while running | The agent can read PRs, comment, open issues, create branches and merge, all permission-gated. |
+
+## Configuration
+
+The bot reads `opencode-actions.yml` from a **configuration repository**, so prompts,
+permissions and models are versioned apart from the code being reviewed. Point at it with
+`config-repo`; the file is also discovered in the checked-out repository.
+
+The schema has two layers:
+
+- **`bot`** — GitHub behaviour: features, permissions, models, review rules, commands, secrets.
+- **`opencode`** — forwarded verbatim to OpenCode. Every upstream field works: `model`,
+  `agents`, `permissions` (the tool ruleset), `policies`, `mcp`, `plugins`, `providers`,
+  `skills`, `commands`, `instructions`, `formatter`, `lsp`, `compaction`, `watcher`,
+  `tool_output`, `media`, `websearch`, `worktree`, `warming`, `experimental`, and the rest.
+
+Validation: [`schemas/opencode-actions.schema.json`](schemas/opencode-actions.schema.json).
+
+```yaml
+version: 1
+
+bot:
+  name: reviewer
+  base_branch: main
+  write: true
+
+  features:
+    pull_request_review: true
+    issues: true
+    comment_commands: true
+    workflow_autofix: true
+
+  # GitHub capabilities. Separate from OpenCode's tool permission ruleset.
+  permissions:
+    push_pr_branch: allow
+    push_default_branch: deny
+    manage_issues: allow
+    manage_pull_requests: allow
+    merge_pull_requests: ask
+    merge_protected: deny
+    edit_workflows: deny
+    run_commands: allow
+    read_secrets: deny
+
+  model:
+    id: anthropic/claude-sonnet-4
+    reasoning: high
+    tasks:
+      review: openai/gpt-5
+      autofix: anthropic/claude-sonnet-4
+
+  review:
+    on_findings: comment        # comment | request_changes | approve | off
+    approve_when_clean: false
+    min_severity: low
+    max_comments: 25
+    suggestions: true
+    exclude: [dist/**, "**/*.lock", "**/*.snap"]
+    instructions: |
+      This repository targets Node 20. Flag any API that requires 22.
+
+  commands:
+    prefix: /bot
+    min_permission: write
+    admins: [eduardo191-star]
+
+  secrets:
+    env:
+      ANTHROPIC_API_KEY: ANTHROPIC_API_KEY
+    providers:
+      anthropic:
+        token_env: ANTHROPIC_API_KEY
+
+opencode:
+  permissions:
+    - action: read
+      resource: "**"
+      effect: allow
+    - action: edit
+      resource: "docs/**"
+      effect: deny
+  mcp:
+    servers:
+      github:
+        type: local
+        command: ["npx", "-y", "@eduardo191labs/opencode-actions-mcp"]
+        environment:
+          GITHUB_TOKEN: "${GITHUB_TOKEN}"
+  plugins:
+    - "@my-org/opencode-plugin@1.2.0"
+```
+
+### How `bot.permissions` maps to OpenCode
+
+The bot translates its GitHub capabilities into OpenCode tool rules, then adds hard limits
+of its own:
+
+| Bot permission | OpenCode rule |
+|---|---|
+| `push_pr_branch: allow` | `edit` / `write` / `patch` allowed **in write modes only** |
+| `push_pr_branch: deny` | `edit` denied everywhere |
+| `edit_workflows: allow` | `edit` on `.github/workflows/**` |
+| `run_commands: allow` | `shell` allowed |
+| `read_secrets: allow` | `.env`, `.pem`, `.key`, `id_rsa` readable |
+
+A review always runs with `edit`, `write` and `patch` denied, even when the bot may push to
+PR branches. If anything still touches the tree, the review reverts it before exiting.
+
+## Workflows
+
+```yaml
+# .github/workflows/opencode-review.yml
+name: opencode review
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: opencode-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: eduardo191-star/opencode-actions@v1
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          config-repo: my-org/bot-config
+```
+
+```yaml
+# .github/workflows/opencode-commands.yml
+name: opencode commands
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  command:
+    # Only comments that actually address the bot.
+    if: startsWith(github.event.comment.body, '/bot') || contains(github.event.comment.body, '/bot ')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.issue.pull_request && format('refs/pull/{0}/head', github.event.issue.number) || github.event.repository.default_branch }}
+          fetch-depth: 0
+      - uses: eduardo191-star/opencode-actions@v1
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          config-repo: my-org/bot-config
+```
+
+```yaml
+# .github/workflows/opencode-autofix.yml
+name: opencode autofix
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: read
+
+jobs:
+  autofix:
+    if: github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_branch }}
+          fetch-depth: 0
+      - uses: eduardo191-star/opencode-actions@v1
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          config-repo: my-org/bot-config
+```
+
+## Permissions the bot needs
+
+`GITHUB_TOKEN` scopes, per workflow:
+
+| Workflow | `contents` | `pull-requests` | `issues` | `actions` |
+|---|---|---|---|---|
+| review | read | write | — | — |
+| commands | write | write | write | — |
+| issues | write | write | write | — |
+| autofix | write | write | — | read |
+
+When `config-repo` is **private**, pass `config-token` with a token that can read it.
+
+## Install
+
+```bash
+npm install -g @eduardo191labs/opencode-actions
+```
+
+The package ships three entry points:
+
+- `opencode-actions` — the CLI the action runs.
+- `opencode-actions-mcp` — the MCP server exposing GitHub tools to the agent.
+- `schemas/opencode-actions.schema.json` — editor validation for your config repo.
+
+## Commands
+
+| Command | Effect |
+|---|---|
+| `/bot review` | Review the PR (comment only). |
+| `/bot fix <what>` | Change the code and push a commit. |
+| `/bot explain <what>` | Explain code, a diff or an error. |
+| `/bot test <what>` | Write or run tests. |
+| `/bot docs` | Update documentation. |
+| `/bot describe` | Rewrite the PR description from the diff. |
+| `/bot triage` | Classify an issue. |
+| `/bot answer` | Answer an issue with evidence. |
+| `/bot implement` | Implement the issue and open a PR. |
+| `/bot merge` | Merge a PR (needs `merge_pull_requests: allow`). |
+| `/bot label +bug -docs` | Add and remove labels. |
+| `/bot assign @user` | Assign users. |
+| `/bot close` / `/bot reopen` | Change issue or PR state. |
+| `/bot help` | List commands. |
+
+## License
+
+MIT

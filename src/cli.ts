@@ -1,0 +1,207 @@
+import { readFileSync } from "node:fs"
+import { readFile } from "node:fs/promises"
+import { existsSync } from "node:fs"
+import { GitHub, repoFromEnv, tokenFromEnv } from "./github.js"
+import { loadConfig, resolveSecretEnv, providerAuthPlan } from "./loader.js"
+import { compileConfig, describeCapabilities } from "./compile.js"
+import { createRenderer } from "./runner.js"
+import {
+  describePull,
+  dispatch,
+  handleComment,
+  handleWorkflowFailure,
+  mergePull,
+  reviewPullRequest,
+  type Context,
+  type EventName,
+} from "./actions.js"
+import { helpText } from "./commands.js"
+
+interface CliOptions {
+  event: EventName | "run"
+  payload?: string
+  config?: string
+  configRepo?: string
+  configRef?: string
+  workspace: string
+  mode?: string
+  prompt?: string
+  pr?: number
+  issue?: number
+  runId?: number
+  dryRun: boolean
+}
+
+async function main() {
+  const options = parseArgs(process.argv.slice(2))
+  const workspace = options.workspace ?? process.env.GITHUB_WORKSPACE ?? process.cwd()
+
+  const token = tokenFromEnv()
+  const github = new GitHub({ token })
+  const repo = repoFromEnv()
+
+  const { config, sources } = await loadConfig({
+    workspace,
+    github,
+    configRepo: options.configRepo ?? process.env.OPENCODE_ACTIONS_CONFIG_REPO,
+    configRef: options.configRef ?? process.env.OPENCODE_ACTIONS_CONFIG_REF ?? "main",
+    inline: options.config,
+  })
+
+  const log = (message: string) => {
+    // Everything diagnostic goes to stderr so the workflow can capture stdout.
+    process.stderr.write(`[opencode-actions] ${message}\n`)
+  }
+
+  log(`config sources: ${sources.join(" → ")}`)
+  log(`repository: ${repo.owner}/${repo.repo}`)
+
+  const ctx: Context = { github, repo, config, workspace, log }
+
+  // Provider credentials: export the mapped env and log in non-interactively.
+  const secretEnv = resolveSecretEnv(config)
+  for (const [key, value] of Object.entries(secretEnv)) process.env[key] = value
+  for (const auth of providerAuthPlan(config)) {
+    log(`provider credentials available for ${auth.provider}`)
+  }
+
+  if (options.mode === "config") {
+    const compiled = compileConfig(config, { mode: "review" })
+    process.stdout.write(JSON.stringify({ config, compiled: compiled.content, sources, warnings: compiled.warnings }, null, 2))
+    return
+  }
+
+  if (options.mode === "capabilities") {
+    process.stdout.write(describeCapabilities(config).join("\n") + "\n")
+    return
+  }
+
+  if (options.event === "run") {
+    process.stdout.write(helpText(config) + "\n")
+    return
+  }
+
+  const payload = await readPayload(options.payload)
+  if (!payload) {
+    log("no event payload found; set GITHUB_EVENT_PATH or pass --payload")
+    process.exitCode = 1
+    return
+  }
+
+  log(`event: ${options.event} (action: ${payload.action ?? "n/a"})`)
+  const renderer = createRenderer("github")
+  renderer.banner([`opencode-actions · ${options.event}`, `repo ${repo.owner}/${repo.repo}`])
+
+  if (options.dryRun) {
+    const compiled = compileConfig(config, { mode: "review" })
+    log("dry run: not contacting GitHub or running the agent")
+    process.stdout.write(JSON.stringify({ event: options.event, action: payload.action, compiled: compiled.content }, null, 2))
+    return
+  }
+
+  const result = await dispatch(ctx, options.event, payload)
+  process.stdout.write(JSON.stringify(result ?? { ok: true }) + "\n")
+}
+
+async function readPayload(path?: string) {
+  const file = path ?? process.env.GITHUB_EVENT_PATH
+  if (!file || !existsSync(file)) return null
+  return JSON.parse(await readFile(file, "utf8"))
+}
+
+function parseArgs(argv: string[]): CliOptions {
+  const options: CliOptions = {
+    event: (process.env.OPENCODE_ACTIONS_EVENT as EventName) ?? "pull_request",
+    workspace: process.env.GITHUB_WORKSPACE ?? process.cwd(),
+    dryRun: false,
+  }
+  for (let index = 0; index < argv.length; index++) {
+    const arg = argv[index]!
+    const next = () => argv[++index]
+    switch (arg) {
+      case "--event":
+        options.event = next() as EventName
+        break
+      case "--payload":
+        options.payload = next()
+        break
+      case "--config":
+        options.config = next()
+        break
+      case "--config-file": {
+        const file = next()
+        options.config = file && existsSync(file) ? readFileSync(file, "utf8") : undefined
+        break
+      }
+      case "--config-repo":
+        options.configRepo = next()
+        break
+      case "--config-ref":
+        options.configRef = next()
+        break
+      case "--workspace":
+        options.workspace = next()!
+        break
+      case "--mode":
+        options.mode = next()
+        break
+      case "--pr":
+        options.pr = Number(next())
+        break
+      case "--issue":
+        options.issue = Number(next())
+        break
+      case "--run-id":
+        options.runId = Number(next())
+        break
+      case "--dry-run":
+        options.dryRun = true
+        break
+      case "--help":
+      case "-h":
+        process.stdout.write(usage())
+        process.exit(0)
+        break
+      default:
+        if (arg.startsWith("--")) {
+          process.stderr.write(`Unknown flag ${arg}\n`)
+          process.exit(2)
+        }
+    }
+  }
+  return options
+}
+
+function usage() {
+  return `opencode-actions — GitHub bot for OpenCode
+
+Usage:
+  opencode-actions --event <event> [flags]
+
+Events: pull_request | issue_comment | workflow_run | push | workflow_dispatch
+
+Flags:
+  --payload <file>       Event payload (default: $GITHUB_EVENT_PATH)
+  --config <json|yaml>   Inline configuration
+  --config-repo <repo>   Configuration repository, "owner/repo"
+  --config-ref <ref>     Configuration repository ref (default: main)
+  --workspace <dir>      Checkout directory (default: $GITHUB_WORKSPACE)
+  --mode <mode>          config | capabilities | run
+  --dry-run              Print the compiled config and exit
+
+Environment:
+  GITHUB_TOKEN           Required
+  GITHUB_REPOSITORY      Required, "owner/repo"
+  GITHUB_EVENT_PATH      Event payload path
+  OPENCODE_BOT_MODEL     Override the model
+`
+}
+
+main().catch((error) => {
+  process.stderr.write(`\nopencode-actions failed: ${(error as Error).stack ?? error}\n`)
+  process.exit(1)
+})
+
+// Re-export the public surface so the package entry point stays one file.
+export { reviewPullRequest, handleComment, handleWorkflowFailure, describePull, mergePull, dispatch }
+export type { Context, EventName }

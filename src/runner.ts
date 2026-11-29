@@ -1,0 +1,393 @@
+import { spawn } from "node:child_process"
+import { mkdir, writeFile, readFile, appendFile } from "node:fs/promises"
+import { existsSync } from "node:fs"
+import { join } from "node:path"
+import { tmpdir } from "node:os"
+
+export interface RunOptions {
+  /** Prompt sent to the agent. */
+  message: string
+  /** Working directory. */
+  cwd: string
+  /** OpenCode config object, serialized into OPENCODE_CONFIG_CONTENT. */
+  config?: Record<string, unknown>
+  /** Model id, "provider/model#variant". */
+  model?: string
+  /** Agent name (build, plan, reviewer...). */
+  agent?: string
+  /** Approve permissions that are not explicitly denied. */
+  auto?: boolean
+  /** Files attached to the message. */
+  files?: string[]
+  /** Environment additions (secrets expanded by the caller). */
+  env?: Record<string, string>
+  /** Stream the transcript to the log. */
+  live?: boolean
+  /** Session id to continue. */
+  session?: string
+  /** Abort signal. */
+  signal?: AbortSignal
+  /** Executable (defaults to `opencode`). */
+  executable?: string
+  /** Extra CLI arguments appended after `run`. */
+  extraArgs?: string[]
+}
+
+export interface RunResult {
+  ok: boolean
+  exitCode: number
+  /** Final assistant text (concatenated). */
+  text: string
+  /** Every text chunk in order. */
+  chunks: string[]
+  /** Tool calls in order. */
+  tools: { name: string; input: unknown; status: "completed" | "error"; output?: string; error?: string }[]
+  cost: number
+  tokens: { input?: number; output?: number; reasoning?: number }
+  sessionID?: string
+  error?: string
+  durationMs: number
+  /** Raw NDJSON lines, kept for debugging. */
+  events: unknown[]
+  /** Parsed JSON the agent wrote to $OPENCODE_RESULT_FILE. */
+  resultJson?: unknown
+}
+
+// ------------------------------------------------------------------ rendering
+
+export const ANSI = {
+  reset: "\x1b[0m",
+  dim: "\x1b[90m",
+  bold: "\x1b[1m",
+  cyan: "\x1b[36m",
+  green: "\x1b[32m",
+  yellow: "\x1b[33m",
+  red: "\x1b[31m",
+  magenta: "\x1b[35m",
+  blue: "\x1b[34m",
+}
+
+const useColor = process.env.NO_COLOR === undefined && process.env.TERM !== "dumb"
+const c = (code: string, text: string) => (useColor ? `${code}${text}${ANSI.reset}` : text)
+
+export type RenderMode = "github" | "plain" | "none"
+
+export interface Renderer {
+  onEvent(event: Record<string, any>): void
+  toolLine(icon: string, title: string, detail?: string): void
+  note(text: string): void
+  banner(lines: string[]): void
+  summary(info: { model?: string; cost: number; tokens: Record<string, number>; durationMs: number; tools: number }): void
+  text?: (chunk: string) => void
+}
+
+export function createRenderer(mode: RenderMode = "github", out: NodeJS.WritableStream = process.stdout): Renderer {
+  const write = (line: string) => {
+    if (mode === "none") return
+    out.write(line + "\n")
+  }
+
+  if (mode === "github") {
+    // GitHub Actions folds long output; each step gets a ::group:: so the run log reads like a TUI.
+    write("::group::opencode agent")
+  }
+
+  return {
+    onEvent() {},
+    banner(lines) {
+      for (const line of lines) write(c(ANSI.cyan, line))
+    },
+    toolLine(icon, title, detail) {
+      const suffix = detail ? c(ANSI.dim, ` (${detail})`) : ""
+      write(`${c(ANSI.magenta, icon)} ${c(ANSI.bold, title)}${suffix}`)
+    },
+    note(text) {
+      write(c(ANSI.dim, text))
+    },
+    summary({ model, cost, tokens, durationMs, tools }) {
+      const parts = [
+        model ? `model ${model}` : null,
+        `$${cost.toFixed(4)}`,
+        tokens.input !== undefined ? `${fmt(tokens.input)} in / ${fmt(tokens.output ?? 0)} out` : null,
+        `${tools} tool${tools === 1 ? "" : "s"}`,
+        `${(durationMs / 1000).toFixed(1)}s`,
+      ].filter(Boolean)
+      write("")
+      write(c(ANSI.green, "✓ ") + c(ANSI.dim, parts.join(" · ")))
+      if (mode === "github") write("::endgroup::")
+    },
+  }
+}
+
+function fmt(value: number) {
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`
+  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}k`
+  return String(value)
+}
+
+/** Map an OpenCode tool name to a compact TUI-style line. */
+export function describeTool(name: string, input: Record<string, unknown>): { icon: string; title: string; detail?: string } {
+  const pick = (...keys: string[]) => {
+    for (const key of keys) {
+      const value = input[key]
+      if (typeof value === "string" && value.trim()) return value
+    }
+    return undefined
+  }
+  switch (name) {
+    case "bash":
+    case "shell":
+      return { icon: "⌘", title: "Run", detail: truncate(pick("command", "cmd") ?? "", 140) }
+    case "read":
+    case "view":
+      return { icon: "→", title: "Read", detail: truncate(pick("filePath", "path", "file") ?? "", 120) }
+    case "write":
+      return { icon: "✎", title: "Write", detail: truncate(pick("filePath", "path", "file") ?? "", 120) }
+    case "edit":
+    case "patch":
+      return { icon: "✎", title: "Edit", detail: truncate(pick("filePath", "path", "file") ?? "", 120) }
+    case "glob":
+      return { icon: "✱", title: "Glob", detail: truncate(pick("pattern") ?? "", 120) }
+    case "grep":
+      return { icon: "✱", title: "Grep", detail: truncate(pick("pattern") ?? "", 120) }
+    case "list":
+      return { icon: "≡", title: "List", detail: truncate(pick("path") ?? ".", 120) }
+    case "webfetch":
+    case "fetch":
+      return { icon: "↗", title: "Fetch", detail: truncate(pick("url") ?? "", 140) }
+    case "websearch":
+    case "search":
+      return { icon: "↗", title: "Search", detail: truncate(pick("query") ?? "", 140) }
+    case "task":
+    case "agent":
+      return { icon: "⚙", title: "Agent", detail: truncate(pick("description", "prompt") ?? "", 140) }
+    case "todowrite":
+    case "todoread":
+      return { icon: "▸", title: "Todo" }
+    default:
+      return {
+        icon: "●",
+        title: name,
+        detail: Object.keys(input).length ? truncate(JSON.stringify(input), 120) : undefined,
+      }
+  }
+}
+
+function truncate(text: string, max: number) {
+  const single = text.replace(/\s+/g, " ").trim()
+  return single.length > max ? single.slice(0, max - 1) + "…" : single
+}
+
+// --------------------------------------------------------------------- runner
+
+export async function runOpencode(options: RunOptions): Promise<RunResult> {
+  const started = Date.now()
+  const env: Record<string, string> = { ...(process.env as Record<string, string>), ...(options.env ?? {}) }
+
+  // Keep the run quiet, reproducible and offline-unfriendly paths out of the way.
+  env.OPENCODE_CONFIG_CONTENT = JSON.stringify(options.config ?? {})
+  env.OPENCODE_CLI_SILENT = env.OPENCODE_CLI_SILENT ?? "1"
+  env.GIT_TERMINAL_PROMPT = "0"
+  env.CI = env.CI ?? "true"
+
+  const args = ["run", "--format", "json"]
+  if (options.model) args.push("--model", options.model)
+  if (options.agent) args.push("--agent", options.agent)
+  if (options.auto) args.push("--auto")
+  if (options.session) args.push("--session", options.session)
+  for (const file of options.files ?? []) args.push("--file", file)
+  args.push("--", options.message)
+  args.push(...(options.extraArgs ?? []))
+
+  const executable = options.executable ?? env.OPENCODE_BIN ?? "opencode"
+  const renderer = options.live ? createRenderer((env.OPENCODE_LOG_STYLE as RenderMode) ?? "github") : null
+
+  const result: RunResult = {
+    ok: false,
+    exitCode: -1,
+    text: "",
+    chunks: [],
+    tools: [],
+    cost: 0,
+    tokens: {},
+    durationMs: 0,
+    events: [],
+  }
+
+  return await new Promise<RunResult>((resolve) => {
+    const child = spawn(executable, args, {
+      cwd: options.cwd,
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+      signal: options.signal,
+    })
+
+    let buffer = ""
+    const handle = (event: Record<string, any>) => {
+      result.events.push(event)
+      if (event.sessionID) result.sessionID = event.sessionID
+      const part = event.part
+
+      switch (event.type) {
+        case "step_start": {
+          const model = part?.model?.id ?? event.model?.id
+          renderer?.note(`> ${part?.agent ?? options.agent ?? "build"}${model ? ` · ${model}` : ""}`)
+          break
+        }
+        case "text": {
+          const chunk = part?.text ?? ""
+          if (chunk) {
+            result.text += chunk
+            result.chunks.push(chunk)
+          }
+          break
+        }
+        case "reasoning": {
+          // Reasoning stays out of the final answer; the live log keeps it dim.
+          break
+        }
+        case "tool_use": {
+          const name = part?.tool ?? "tool"
+          const state = part?.state ?? {}
+          const input = (state.input ?? {}) as Record<string, unknown>
+          const entry = {
+            name,
+            input,
+            status: (state.status === "error" ? "error" : "completed") as "completed" | "error",
+            output: typeof state.output === "string" ? state.output : undefined,
+            error: typeof state.error === "string" ? state.error : undefined,
+          }
+          result.tools.push(entry)
+          if (renderer) {
+            const view = describeTool(name, input)
+            renderer.toolLine(view.icon, view.title, view.detail)
+            if (entry.status === "error" && entry.error) renderer.note(`  ${c(ANSI.red, entry.error.split("\n")[0])}`)
+          }
+          break
+        }
+        case "step_finish": {
+          result.cost += Number(part?.cost ?? 0)
+          const tokens = part?.tokens ?? {}
+          result.tokens.input = (result.tokens.input ?? 0) + Number(tokens.input ?? 0)
+          result.tokens.output = (result.tokens.output ?? 0) + Number(tokens.output ?? 0)
+          result.tokens.reasoning = (result.tokens.reasoning ?? 0) + Number(tokens.reasoning ?? 0)
+          break
+        }
+        case "retry": {
+          renderer?.note(c(ANSI.yellow, `! retrying (attempt ${event.attempt}): ${event.error?.message ?? ""}`))
+          break
+        }
+        case "error": {
+          result.error = event.error?.message ?? "unknown error"
+          renderer?.note(c(ANSI.red, `Error: ${result.error}`))
+          break
+        }
+        default:
+          break
+      }
+    }
+
+    child.stdout.on("data", (data: Buffer) => {
+      buffer += data.toString("utf8")
+      const lines = buffer.split("\n")
+      buffer = lines.pop() ?? ""
+      for (const line of lines) {
+        const trimmed = line.trim()
+        if (!trimmed) continue
+        try {
+          handle(JSON.parse(trimmed))
+        } catch {
+          // Non-JSON noise on stdout (rare) goes to the renderer as a note.
+          renderer?.note(trimmed)
+        }
+      }
+    })
+
+    let stderr = ""
+    child.stderr.on("data", (data: Buffer) => {
+      stderr += data.toString("utf8")
+      if (options.live) process.stderr.write(data)
+    })
+
+    child.on("error", (error) => {
+      result.error = error.message
+      result.exitCode = -1
+      result.durationMs = Date.now() - started
+      resolve(result)
+    })
+
+    child.on("close", (code) => {
+      if (buffer.trim()) {
+        try {
+          handle(JSON.parse(buffer.trim()))
+        } catch {
+          /* ignore trailing partial line */
+        }
+      }
+      result.exitCode = code ?? -1
+      result.ok = code === 0 && !result.error
+      if (!result.ok && !result.error) result.error = stderr.trim().split("\n").slice(-5).join("\n")
+      result.durationMs = Date.now() - started
+      renderer?.summary({
+        model: options.model,
+        cost: result.cost,
+        tokens: result.tokens as Record<string, number>,
+        durationMs: result.durationMs,
+        tools: result.tools.length,
+      })
+      resolve(result)
+    })
+  })
+}
+
+// ------------------------------------------------------------- config staging
+
+/** Write hidden instruction files the agent should read, without polluting the diff. */
+export async function stageInstructions(cwd: string, files: Record<string, string>): Promise<string[]> {
+  const written: string[] = []
+  for (const [name, content] of Object.entries(files)) {
+    const target = join(cwd, name)
+    await mkdir(join(target, ".."), { recursive: true })
+    await writeFile(target, content, "utf8")
+    written.push(name)
+  }
+  return written
+}
+
+export interface AgentArtifacts {
+  /** Machine-readable result the agent must write. */
+  resultPath: string
+  /** Human-readable transcript for the PR comment. */
+  transcriptPath: string
+}
+
+/**
+ * Give the agent a scratch directory and a strict output contract: it must
+ * write JSON to `resultPath`. This is how the bot turns free-form agent work
+ * into structured review comments, issue replies and commit messages.
+ */
+export async function prepareArtifacts(): Promise<AgentArtifacts> {
+  const dir = join(tmpdir(), `opencode-actions-${Date.now()}`)
+  await mkdir(dir, { recursive: true })
+  return {
+    resultPath: join(dir, "result.json"),
+    transcriptPath: join(dir, "transcript.md"),
+  }
+}
+
+export async function readResult(path: string): Promise<Record<string, any> | null> {
+  if (!existsSync(path)) return null
+  try {
+    return JSON.parse(await readFile(path, "utf8"))
+  } catch {
+    return null
+  }
+}
+
+export async function writeResult(path: string, value: unknown) {
+  await writeFile(path, JSON.stringify(value, null, 2), "utf8")
+}
+
+export async function appendLog(path: string, line: string) {
+  await appendFile(path, line + "\n", "utf8")
+}

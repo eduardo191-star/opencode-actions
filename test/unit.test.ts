@@ -1,0 +1,211 @@
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import { parseYaml, parseConfigText, mergeConfig } from "../dist/loader.js"
+import { DEFAULT_CONFIG } from "../dist/config.js"
+import { parseInvocation, canRun } from "../dist/commands.js"
+import { compileConfig, buildPermissionRules } from "../dist/compile.js"
+import { buildInlineComments, rightSideLines, matchGlob, tail } from "../dist/actions.js"
+import { assertWorkflowWrites, assertBranchWrites, PermissionError } from "../dist/git.js"
+
+// A configuration file is user input: a parse bug silently changes bot behaviour,
+// so the parser gets real fixtures rather than round-trip assertions.
+test("parses a realistic configuration file", () => {
+  const out = parseYaml(`
+version: 1
+bot:
+  name: reviewer
+  model:
+    id: anthropic/claude-sonnet-4
+    tasks:
+      review: openai/gpt-5
+  review:
+    max_comments: 10
+    exclude: [docs/**, "**/*.md"]
+  commands:
+    allow_users:
+      - alice
+      - bob
+  permissions:
+    edit_workflows: allow
+opencode:
+  permissions:
+    - action: edit
+      resource: "**"
+      effect: allow
+  plugins:
+    - "@scope/plugin@1.0.0"
+`) as any
+  assert.equal(out.bot.model.tasks.review, "openai/gpt-5")
+  assert.deepEqual(out.bot.review.exclude, ["docs/**", "**/*.md"])
+  assert.deepEqual(out.bot.commands.allow_users, ["alice", "bob"])
+  assert.equal(out.bot.permissions.edit_workflows, "allow")
+  assert.equal(out.opencode.permissions[0].action, "edit")
+  assert.deepEqual(out.opencode.plugins, ["@scope/plugin@1.0.0"])
+})
+
+test("block scalar keeps newlines in review instructions", () => {
+  const out = parseYaml(`
+bot:
+  review:
+    instructions: |
+      Never comment on generated files.
+      Flag missing tests.
+`) as any
+  assert.equal(out.bot.review.instructions, "Never comment on generated files.\nFlag missing tests.")
+})
+
+test("rejects a configuration with an unknown major version", () => {
+  assert.throws(() => parseConfigText("version: 2", "cfg.yml"), /unsupported version/)
+})
+
+test("merging user config preserves untouched defaults", () => {
+  const merged = mergeConfig(DEFAULT_CONFIG, { bot: { model: { id: "x/y" } } })
+  assert.equal(merged.bot?.model?.id, "x/y")
+  assert.equal(merged.bot?.review?.max_comments, 25)
+})
+
+// ------------------------------------------------------------------ commands
+
+test("command parsing ignores fenced blocks and unknown commands", () => {
+  assert.equal(parseInvocation("```\n/bot review\n```", DEFAULT_CONFIG), null)
+  assert.equal(parseInvocation("/bot deploy-prod", DEFAULT_CONFIG), null)
+})
+
+test("command parsing extracts the command and its arguments", () => {
+  const invocation = parseInvocation("Looks good.\n/bot review focus on auth\n", DEFAULT_CONFIG)
+  assert.equal(invocation?.command, "review")
+  assert.deepEqual(invocation?.args, ["focus", "on", "auth"])
+})
+
+test("commands require write access unless configured otherwise", () => {
+  const invocation = { command: "review", args: [], raw: "", actor: "x", source: "issue_comment" as const }
+  assert.equal(canRun(DEFAULT_CONFIG, invocation, { login: "rando", permission: "read", teams: [] }).ok, false)
+  assert.equal(canRun(DEFAULT_CONFIG, invocation, { login: "maint", permission: "write", teams: [] }).ok, true)
+
+  const strict = mergeConfig(DEFAULT_CONFIG, { bot: { commands: { min_permission: "admin" } } })
+  assert.equal(canRun(strict, invocation, { login: "maint", permission: "write", teams: [] }).ok, false)
+})
+
+// ---------------------------------------------------------------- permissions
+
+test("review mode can never edit, even with push_pr_branch allowed", () => {
+  const rules = buildPermissionRules(DEFAULT_CONFIG, "review")
+  assert.equal(rules.find((rule) => rule.action === "edit" && rule.resource === "*")?.effect, "deny")
+  assert.equal(rules.find((rule) => rule.action === "write")?.effect, "deny")
+})
+
+test("autofix mode may edit when the bot may push to the PR branch", () => {
+  const rules = buildPermissionRules(DEFAULT_CONFIG, "autofix")
+  assert.equal(rules.find((rule) => rule.action === "edit" && rule.resource === "*")?.effect, "allow")
+})
+
+test("denying push_pr_branch removes edit access in autofix mode", () => {
+  const config = mergeConfig(DEFAULT_CONFIG, { bot: { permissions: { push_pr_branch: "deny" } } })
+  const rules = buildPermissionRules(config, "autofix")
+  assert.equal(rules.find((rule) => rule.action === "edit" && rule.resource === "*")?.effect, "deny")
+})
+
+test("workflow and secret files stay blocked by default", () => {
+  const rules = buildPermissionRules(DEFAULT_CONFIG, "autofix")
+  assert.equal(rules.find((rule) => rule.resource === ".github/workflows/**")?.effect, "deny")
+  assert.equal(rules.find((rule) => rule.resource === "**/*.env")?.effect, "deny")
+})
+
+test("compileConfig produces a config OpenCode can load", () => {
+  const config = mergeConfig(DEFAULT_CONFIG, {
+    opencode: { shell: "/bin/bash", compaction: { auto: true } },
+  })
+  const { content } = compileConfig(config, { mode: "review" })
+  assert.equal(content.shell, "/bin/bash")
+  assert.equal((content.compaction as any).auto, true)
+  assert.equal(content.default_agent, "opencode-bot")
+  // CI invariants: no interactive update or share prompts.
+  assert.equal(content.update, "disable")
+  assert.equal(content.share, "disabled")
+})
+
+test("a flat mcp map is rewritten into the shape OpenCode expects", () => {
+  const config = mergeConfig(DEFAULT_CONFIG, {
+    opencode: { mcp: { github: { type: "local", command: ["gh-mcp"] } } } as any,
+  })
+  const { content, warnings } = compileConfig(config, { mode: "review" })
+  assert.deepEqual((content.mcp as any).servers.github.command, ["gh-mcp"])
+  assert.ok(warnings.some((warning) => warning.includes("wrapped flat server map")))
+})
+
+// ------------------------------------------------------------ inline comments
+
+// GitHub fails the entire review if one inline comment targets a line outside
+// the diff. This is the guard that prevents a hallucinated line from losing a
+// good review.
+test("rightSideLines tracks the new side of a diff", () => {
+  const patch = [
+    "@@ -1,3 +1,4 @@",
+    " context",
+    "+added",
+    "+added2",
+    " context2",
+    "@@ -20,2 +21,2 @@",
+    "-removed",
+    "+replacement",
+  ].join("\n")
+  const lines = rightSideLines(patch)
+  assert.ok(lines.has(1))
+  assert.ok(lines.has(2))
+  assert.ok(lines.has(3))
+  assert.ok(!lines.has(20))
+  assert.ok(lines.has(21))
+  assert.ok(!lines.has(22), "a removed line has no right-side number")
+})
+
+test("inline comments drop findings outside the diff instead of failing the review", () => {
+  const files = [{ filename: "src/a.ts", patch: "@@ -1,2 +1,3 @@\n context\n+added\n+added2", additions: 2, deletions: 0, changes: 2, status: "modified" }]
+  const review = {
+    summary: "",
+    verdict: "COMMENT" as const,
+    findings: [
+      { path: "src/a.ts", line: 2, severity: "high" as const, title: "real", body: "in diff" },
+      { path: "src/a.ts", line: 900, severity: "high" as const, title: "hallucinated", body: "not in diff" },
+      { path: "src/missing.ts", line: 1, severity: "high" as const, title: "unknown file", body: "not in diff" },
+    ],
+  }
+  const comments = buildInlineComments(DEFAULT_CONFIG, files, review)
+  assert.equal(comments.length, 1)
+  assert.equal(comments[0]?.path, "src/a.ts")
+  assert.equal(comments[0]?.line, 2)
+})
+
+test("glob matching distinguishes nested paths", () => {
+  assert.equal(matchGlob("src/**", "src/deep/file.ts"), true)
+  assert.equal(matchGlob("**/*.md", "docs/readme.md"), true)
+  assert.equal(matchGlob("docs/*.md", "docs/a/b.md"), false)
+})
+
+// --------------------------------------------------------------- git guards
+
+test("workflow edits are refused unless explicitly allowed", () => {
+  assert.throws(
+    () => assertWorkflowWrites(DEFAULT_CONFIG, [".github/workflows/ci.yml"]),
+    (error: unknown) => error instanceof PermissionError,
+  )
+  const allowed = mergeConfig(DEFAULT_CONFIG, { bot: { permissions: { edit_workflows: "allow" } } })
+  assert.doesNotThrow(() => assertWorkflowWrites(allowed, [".github/workflows/ci.yml"]))
+})
+
+test("pushes to a protected branch are refused by default", () => {
+  assert.throws(
+    () => assertBranchWrites(DEFAULT_CONFIG, "main"),
+    (error: unknown) => error instanceof PermissionError,
+  )
+  assert.doesNotThrow(() => assertBranchWrites(DEFAULT_CONFIG, "opencode/fix-123"))
+  const allowed = mergeConfig(DEFAULT_CONFIG, { bot: { permissions: { push_default_branch: "allow" } } })
+  assert.doesNotThrow(() => assertBranchWrites(allowed, "main"))
+})
+
+test("tail keeps the end of a long log and strips ANSI codes", () => {
+  const log = "\u001b[31m" + "x".repeat(5000) + "\u001b[0mEND"
+  const result = tail(log, 100)
+  assert.ok(result.endsWith("END"))
+  assert.ok(!result.includes("\u001b["))
+  assert.ok(result.length < 200)
+})

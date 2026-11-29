@@ -1,0 +1,181 @@
+name: "OpenCode Actions"
+description: "Autonomous GitHub bot built on OpenCode: PR review, issues, workflow autofix, comment commands and MCP tools."
+author: "eduardo191-star"
+
+branding:
+  icon: "cpu"
+  color: "purple"
+
+inputs:
+  event:
+    description: "Event to handle: pull_request, issue_comment, workflow_run, push, workflow_dispatch."
+    required: false
+    default: ""
+  config:
+    description: "Inline configuration (JSON or YAML). Overrides the config repository."
+    required: false
+    default: ""
+  config-repo:
+    description: "Repository holding opencode-actions.yml, e.g. my-org/bot-config."
+    required: false
+    default: ""
+  config-ref:
+    description: "Ref of the configuration repository."
+    required: false
+    default: "main"
+  config-token:
+    description: "Token for a private configuration repository. Defaults to github-token."
+    required: false
+    default: ""
+  github-token:
+    description: "Token used for GitHub operations. Needs contents, pull-requests, issues and actions scope."
+    required: true
+  opencode-token:
+    description: "Token for the OpenCode service, if you use a managed provider."
+    required: false
+    default: ""
+  model:
+    description: "Override the model, 'provider/model#variant'."
+    required: false
+    default: ""
+  mode:
+    description: "review | issues | autofix | config | capabilities"
+    required: false
+    default: ""
+  pr:
+    description: "Pull request number, for workflow_dispatch runs."
+    required: false
+    default: ""
+  issue:
+    description: "Issue number, for workflow_dispatch runs."
+    required: false
+    default: ""
+  run-id:
+    description: "Workflow run id, for autofix runs."
+    required: false
+    default: ""
+  workspace:
+    description: "Checkout directory."
+    required: false
+    default: ""
+  commit:
+    description: "Commit and push changes the agent makes (true/false)."
+    required: false
+    default: "true"
+  approve:
+    description: "Approve permissions that are not explicitly denied (true/false)."
+    required: false
+    default: "true"
+  live:
+    description: "Stream the agent transcript into the Actions log (true/false)."
+    required: false
+    default: "true"
+  summary:
+    description: "Write a job summary with model, cost and token usage (true/false)."
+    required: false
+    default: "true"
+  dry-run:
+    description: "Print the compiled configuration and exit without acting."
+    required: false
+    default: "false"
+
+outputs:
+  result:
+    description: "JSON result of the handler."
+  verdict:
+    description: "Review verdict: COMMENT, APPROVE or REQUEST_CHANGES."
+  findings:
+    description: "Number of findings reported."
+  pr:
+    description: "Pull request number opened by the run, if any."
+  cost:
+    description: "Model cost of the run."
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install OpenCode CLI
+      shell: bash
+      run: |
+        set -euo pipefail
+        if ! command -v opencode >/dev/null 2>&1; then
+          curl -fsSL https://opencode.ai/install | bash
+          echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+        fi
+        opencode --version
+
+    - name: Install the bot package
+      shell: bash
+      run: |
+        set -euo pipefail
+        npm install --prefix "$RUNNER_TEMP/opencode-actions" \
+          @eduardo191labs/opencode-actions@${{ github.action_ref || 'latest' }} --no-audit --no-fund
+
+    - name: Run OpenCode Actions
+      id: run
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        OPENCODE_TOKEN: ${{ inputs.opencode-token }}
+        OPENCODE_ACTIONS_CONFIG_REPO: ${{ inputs.config-repo }}
+        OPENCODE_ACTIONS_CONFIG_REF: ${{ inputs.config-ref }}
+        OPENCODE_ACTIONS_CONFIG_TOKEN: ${{ inputs.config-token }}
+        OPENCODE_BOT_MODEL: ${{ inputs.model }}
+        OPENCODE_ACTIONS_EVENT: ${{ inputs.event }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_MODE: ${{ inputs.mode }}
+        INPUT_PR: ${{ inputs.pr }}
+        INPUT_ISSUE: ${{ inputs.issue }}
+        INPUT_RUN_ID: ${{ inputs.run-id }}
+        INPUT_LIVE: ${{ inputs.live }}
+        INPUT_SUMMARY: ${{ inputs.summary }}
+        INPUT_DRY_RUN: ${{ inputs.dry-run }}
+        OPENCODE_LOG_STYLE: github
+      run: |
+        set -euo pipefail
+
+        ARGS=()
+        if [ -n "${OPENCODE_ACTIONS_EVENT:-}" ]; then ARGS+=(--event "$OPENCODE_ACTIONS_EVENT"); fi
+        if [ -n "${INPUT_CONFIG:-}" ]; then ARGS+=(--config "$INPUT_CONFIG"); fi
+        if [ -n "${OPENCODE_ACTIONS_CONFIG_REPO:-}" ]; then ARGS+=(--config-repo "$OPENCODE_ACTIONS_CONFIG_REPO"); fi
+        if [ -n "${OPENCODE_ACTIONS_CONFIG_REF:-}" ]; then ARGS+=(--config-ref "$OPENCODE_ACTIONS_CONFIG_REF"); fi
+        if [ -n "${INPUT_MODE:-}" ]; then ARGS+=(--mode "$INPUT_MODE"); fi
+        if [ -n "${INPUT_PR:-}" ]; then ARGS+=(--pr "$INPUT_PR"); fi
+        if [ -n "${INPUT_ISSUE:-}" ]; then ARGS+=(--issue "$INPUT_ISSUE"); fi
+        if [ -n "${INPUT_RUN_ID:-}" ]; then ARGS+=(--run-id "$INPUT_RUN_ID"); fi
+        if [ "${OPENCODE_LOG_STYLE:-}" = "none" ]; then ARGS+=(--quiet); fi
+        if [ "${INPUT_DRY_RUN:-false}" = "true" ]; then ARGS+=(--dry-run); fi
+
+        set +e
+        OUTPUT=$(node "$RUNNER_TEMP/opencode-actions/node_modules/@eduardo191labs/opencode-actions/dist/cli.js" "${ARGS[@]}" 2> "$RUNNER_TEMP/opencode-actions.log")
+        STATUS=$?
+        set -e
+
+        cat "$RUNNER_TEMP/opencode-actions.log" >&2
+
+        echo "result<<__EOF__" >> "$GITHUB_OUTPUT"
+        echo "$OUTPUT" >> "$GITHUB_OUTPUT"
+        echo "__EOF__" >> "$GITHUB_OUTPUT"
+
+        echo "$OUTPUT" | node -e '
+          let data = "";
+          process.stdin.on("data", (chunk) => (data += chunk));
+          process.stdin.on("end", () => {
+            try {
+              const parsed = JSON.parse(data);
+              const out = [];
+              if (parsed.posted) out.push("verdict=" + parsed.posted);
+              if (parsed.review?.findings) out.push("findings=" + parsed.review.findings.length);
+              if (parsed.pr) out.push("pr=" + parsed.pr);
+              if (parsed.review?.cost === undefined) {}
+              process.stdout.write(out.join("\n") + "\n");
+            } catch {}
+          });
+        ' >> "$GITHUB_OUTPUT"
+
+        if [ "${INPUT_SUMMARY:-true}" = "true" ]; then
+          node "$RUNNER_TEMP/opencode-actions/node_modules/@eduardo191labs/opencode-actions/dist/summary.js" "$OUTPUT" || true
+        fi
+
+        exit $STATUS

@@ -1,0 +1,643 @@
+import { readFile, writeFile, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import type { BotConfig } from "./config.js"
+import { bot, feature, permission } from "./config.js"
+import { compileConfig, repoFacts, type TaskMode } from "./compile.js"
+import { GitHub, repoFromEnv, type Issue, type PullFile, type PullRequest, type WorkflowRun } from "./github.js"
+import { runOpencode, createRenderer, readResult, type RunResult } from "./runner.js"
+import {
+  autofixPrompt,
+  commandPrompt,
+  describePrompt,
+  issuePrompt,
+  reviewPrompt,
+} from "./prompts.js"
+import {
+  autofixBody,
+  commandReplyBody,
+  diffDigest,
+  errorBody,
+  filesSummary,
+  findingBody,
+  issueTriageBody,
+  reviewSummaryBody,
+  severityRank,
+  type Finding,
+  type ReviewResult,
+} from "./format.js"
+import { assertBranchWrites, assertWorkflowWrites, commitAll, git, push, state } from "./git.js"
+import { helpText, canRun, type ActorContext } from "./commands.js"
+
+export interface Context {
+  github: GitHub
+  repo: ReturnType<typeof repoFromEnv>
+  config: BotConfig
+  workspace: string
+  log: (message: string) => void
+}
+
+// -------------------------------------------------------------------- review
+
+export interface ReviewOptions {
+  prNumber: number
+  /** Post inline comments, or only the summary. */
+  inline?: boolean
+  /** Extra instruction from a command. */
+  extra?: string
+}
+
+export async function reviewPullRequest(ctx: Context, options: ReviewOptions) {
+  const { github, repo, config } = ctx
+  const pull = await github.getPull(repo, options.prNumber)
+
+  if (!feature(config, "pull_request_review")) {
+    ctx.log("pull_request_review is disabled")
+    return { skipped: true }
+  }
+  if (isSkipped(config, pull)) {
+    ctx.log(`PR #${pull.number} is excluded by review filters`)
+    return { skipped: true }
+  }
+
+  // A review is read-only by contract. It reads the checkout, never writes to it,
+  // and the only GitHub write it performs is posting comments with suggestions.
+  const before = await state(ctx.workspace).catch(() => null)
+
+  const files = await github.listPullFiles(repo, pull.number)
+  const filtered = filterFiles(config, files)
+  ctx.log(`reviewing ${filtered.length}/${files.length} changed files`)
+
+  const facts = repoFacts(await listRootFiles(ctx))
+  const compiled = compileConfig(config, { mode: "review" })
+  for (const warning of compiled.warnings) ctx.log(`config: ${warning}`)
+
+  const prompt = reviewPrompt({
+    config,
+    repo: `${repo.owner}/${repo.repo}`,
+    prNumber: pull.number,
+    title: pull.title,
+    author: pull.user.login,
+    base: pull.base.ref,
+    head: pull.head.ref,
+    filesSummary: filesSummary(filtered),
+    diffDigest: diffDigest(filtered, (bot(config).review?.max_diff_kb ?? 256) * 1024),
+    facts,
+    extraInstructions: bot(config).review?.instructions,
+  })
+
+  const result = await runWithPrompt(ctx, "review", prompt, compiled.content)
+  const review = parseReview(result, ctx)
+  const meta = { model: compiled.model, cost: result.cost, durationMs: result.durationMs }
+
+  const body = reviewSummaryBody(config, review, meta)
+  const event = reviewEvent(config, review)
+
+  const comments = options.inline === false ? [] : buildInlineComments(config, files, review)
+
+  if (permission(config, "comment") === "allow") {
+    await github.createReview(repo, pull.number, { body, event, comments })
+    ctx.log(`posted review: ${comments.length} suggestion comment(s), verdict ${event}`)
+  } else {
+    ctx.log("comment permission denied; not posting the review")
+  }
+
+  // Defence in depth: if anything touched the tree, undo it. A review must never
+  // leave the workspace modified, no matter what the agent tried to do.
+  if (before?.dirty === false) {
+    const after = await state(ctx.workspace).catch(() => null)
+    if (after?.dirty) {
+      ctx.log(`WARNING: review modified ${after.changedFiles.length} file(s); this should not happen`)
+      await git(ctx.workspace, ["checkout", "--", "."]).catch(() => {})
+      await git(ctx.workspace, ["clean", "-fd"]).catch(() => {})
+    }
+  }
+
+  return { review, posted: event, inline: comments.length }
+}
+
+function isSkipped(config: BotConfig, pull: PullRequest) {
+  const review = bot(config).review ?? {}
+  if (pull.draft && review.draft !== true) return true
+  if (review.ignore_titles?.some((pattern) => new RegExp(pattern).test(pull.title))) return true
+  const labels = new Set(pull.labels?.map((label: { name: string }) => label.name) ?? [])
+  if (review.skip_labels?.some((label) => labels.has(label))) return true
+  if (review.require_labels?.length && !review.require_labels.every((label) => labels.has(label))) return true
+  return false
+}
+
+function filterFiles(config: BotConfig, files: PullFile[]) {
+  const review = bot(config).review ?? {}
+  const maxKb = review.max_file_kb ?? 512
+  return files.filter((file) => {
+    if (review.include?.length && !review.include.some((pattern) => matchGlob(pattern, file.filename))) return false
+    if (review.exclude?.some((pattern) => matchGlob(pattern, file.filename))) return false
+    if ((file.changes ?? 0) * 40 > maxKb * 1024) return false
+    return true
+  })
+}
+
+export function matchGlob(pattern: string, value: string) {
+  const escaped = pattern
+    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+    .replace(/\*\*/g, "@@")
+    .replace(/\*/g, "[^/]*")
+    .replace(/@@/g, ".*")
+  return new RegExp(`^${escaped}$`).test(value)
+}
+
+function parseReview(result: RunResult, ctx: Context): ReviewResult {
+  const parsed = result.resultJson as Partial<ReviewResult> | null
+  if (!parsed) {
+    ctx.log("the agent did not write a structured review; falling back to its text")
+    return { summary: result.text.trim() || "No review produced.", verdict: "COMMENT", findings: [] }
+  }
+  const review = bot(ctx.config).review ?? {}
+  const min = severityRank(review.min_severity ?? "low")
+  const findings = (parsed.findings ?? [])
+    .filter((finding) => severityRank(finding.severity) <= min)
+    .slice(0, review.max_comments ?? 25)
+    .map((finding) => ({ ...finding, line: Number(finding.line) }))
+  return {
+    summary: parsed.summary?.trim() || "Review complete.",
+    verdict: parsed.verdict ?? "COMMENT",
+    findings,
+    strengths: parsed.strengths,
+  }
+}
+
+/**
+ * A review posts inline comments only. It never approves and never requests
+ * changes by default: the author decides what to accept, and every finding
+ * carries a one-click ```suggestion block when a concrete fix exists.
+ */
+function reviewEvent(config: BotConfig, review: ReviewResult): "COMMENT" | "APPROVE" | "REQUEST_CHANGES" {
+  const cfg = bot(config).review ?? {}
+  if (review.verdict === "APPROVE" && cfg.approve_when_clean === true) return "APPROVE"
+  switch (cfg.on_findings) {
+    // Opt-in blocking modes, for teams that want the review to gate the merge button.
+    case "request_changes":
+    case "comment_and_request_changes":
+      return "REQUEST_CHANGES"
+    case "approve":
+      return review.verdict === "APPROVE" ? "APPROVE" : "COMMENT"
+    // Default: a plain review comment. GitHub renders suggestions as
+    // "Commit suggestion" buttons the author can apply one at a time.
+    default:
+      return "COMMENT"
+  }
+}
+
+/**
+ * GitHub rejects an inline comment whose line is not part of the diff, and one
+ * bad comment fails the whole review. Keep only lines we can prove are in the
+ * patch, so a single hallucinated line never discards a valid review.
+ */
+export function buildInlineComments(config: BotConfig, files: PullFile[], review: ReviewResult) {
+  const linesByFile = new Map<string, Set<number>>()
+  for (const file of files) {
+    linesByFile.set(file.filename, rightSideLines(file.patch ?? ""))
+  }
+  const comments: { path: string; line: number; side: "RIGHT"; body: string }[] = []
+  for (const finding of review.findings) {
+    const lines = linesByFile.get(finding.path)
+    if (!lines || !lines.has(finding.line)) continue
+    comments.push({ path: finding.path, line: finding.line, side: "RIGHT", body: findingBody(config, finding) })
+  }
+  return comments
+}
+
+/** Extract line numbers that exist on the new side of a unified diff. */
+export function rightSideLines(patch: string): Set<number> {
+  const lines = new Set<number>()
+  if (!patch) return lines
+  let current = 0
+  for (const raw of patch.split("\n")) {
+    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(raw)
+    if (hunk) {
+      current = Number(hunk[1]) - 1
+      continue
+    }
+    if (raw.startsWith("+")) {
+      current += 1
+      lines.add(current)
+    } else if (raw.startsWith(" ")) {
+      current += 1
+      lines.add(current)
+    }
+  }
+  return lines
+}
+
+// --------------------------------------------------------------------- issues
+
+export async function handleIssue(ctx: Context, number: number, mode: "triage" | "answer" | "implement") {
+  const { github, repo, config } = ctx
+  if (!feature(config, "issues")) return { skipped: true }
+  const issue = await github.getIssue(repo, number)
+  if (issue.pull_request) return { skipped: true, reason: "this is a pull request" }
+
+  const comments = await github.paginate<{ user: { login: string }; body: string }>(
+    `/repos/${repo.owner}/${repo.repo}/issues/${number}/comments?per_page=100`,
+    3,
+  )
+  const discussion = comments
+    .slice(-20)
+    .map((comment) => `**@${comment.user.login}:** ${comment.body}`)
+    .join("\n\n")
+
+  const compiled = compileConfig(config, { mode: mode === "implement" ? "implement" : "issues" })
+  const prompt = issuePrompt({
+    config,
+    repo: `${repo.owner}/${repo.repo}`,
+    number: issue.number,
+    title: issue.title,
+    body: issue.body ?? "",
+    labels: issue.labels.map((label) => label.name),
+    comments: discussion,
+    facts: repoFacts(await listRootFiles(ctx)),
+    mode,
+  })
+
+  const result = await runWithPrompt(ctx, mode === "implement" ? "implement" : "issues", prompt, compiled.content)
+  const parsed = result.resultJson as any
+
+  if (mode === "implement" && parsed?.fixable !== false) {
+    const changed = await pushChanges(ctx, compiled.content, {
+      branch: `${bot(config).autofix?.branch_prefix ?? "opencode/"}issue-${number}`,
+      openPr: true,
+      title: `fix: address #${number}`,
+      base: bot(config).base_branch ?? "main",
+      body: parsed?.summary ?? `Implements #${number}.`,
+    })
+    if (changed) return { implemented: true, pr: changed }
+  }
+
+  const body =
+    parsed && parsed.summary
+      ? issueTriageBody(config, parsed, { model: compiled.model, cost: result.cost })
+      : commandReplyBody(config, result.text, { actor: "opencode", command: mode })
+
+  if (parsed?.labels?.length && permission(config, "manage_issues") === "allow") {
+    const labels = bot(config).labels ?? []
+    const allowed = parsed.labels.filter((label: string) => labels.length === 0 || labels.includes(label))
+    if (allowed.length) await github.addLabels(repo, number, allowed).catch((error) => ctx.log(`labels: ${error.message}`))
+  }
+
+  if (permission(config, "comment") === "allow") await github.comment(repo, number, body)
+  return { triaged: true, labels: parsed?.labels }
+}
+
+// -------------------------------------------------------------------- autofix
+
+export async function handleWorkflowFailure(ctx: Context, runId: number) {
+  const { github, repo, config } = ctx
+  if (!feature(config, "workflow_autofix")) return { skipped: true }
+  if (bot(config).autofix?.on_failure === false) return { skipped: true }
+
+  const run = await github.getWorkflowRun(repo, runId)
+  if (run.conclusion !== "failure") return { skipped: true, reason: `conclusion is ${run.conclusion}` }
+  const autofix = bot(config).autofix ?? {}
+  if (autofix.ignore_workflows?.some((pattern) => matchGlob(pattern, run.path))) {
+    return { skipped: true, reason: "workflow is ignored" }
+  }
+  if (autofix.workflows?.length && !autofix.workflows.some((p) => matchGlob(p, run.path))) {
+    return { skipped: true, reason: "workflow is not in the watched list" }
+  }
+
+  const jobs = await github.getWorkflowRunJobs(repo, runId)
+  const failed = jobs.jobs.filter((job) => job.conclusion === "failure")
+  if (!failed.length) return { skipped: true, reason: "no failed jobs" }
+
+  const failedJobs = failed
+    .map((job) => `- ${job.name}\n${job.steps.filter((s) => s.conclusion === "failure").map((s) => `  - step ${s.number}: ${s.name}`).join("\n")}`)
+    .join("\n")
+
+  let logExcerpt = ""
+  for (const job of failed.slice(0, 2)) {
+    try {
+      const log = await github.getJobLog(repo, job.id)
+      logExcerpt += `\n### ${job.name}\n` + tail(log, 4000)
+    } catch (error) {
+      logExcerpt += `\n### ${job.name}\n(could not read log: ${(error as Error).message})\n`
+    }
+  }
+
+  const workflowFile = await github
+    .getFile(repo, run.path.startsWith(".github/") ? run.path : `.github/workflows/${run.path.split("/").pop()}`, run.head_sha)
+    .then((file) => file?.content ?? null)
+    .catch(() => null)
+
+  const compiled = compileConfig(config, { mode: "autofix" })
+  const prompt = autofixPrompt({
+    config,
+    repo: `${repo.owner}/${repo.repo}`,
+    runUrl: run.html_url,
+    workflow: run.name,
+    branch: run.head_branch,
+    sha: run.head_sha,
+    failedJobs,
+    logExcerpt,
+    workflowFile,
+  })
+
+  const result = await runWithPrompt(ctx, "autofix", prompt, compiled.content)
+  const parsed = result.resultJson as any
+  if (!parsed?.fixable) {
+    if (permission(config, "comment") === "allow" && run.pull_requests[0]) {
+      await github.comment(repo, run.pull_requests[0].number, autofixBody(config, {
+        diagnosis: parsed?.diagnosis ?? result.text,
+        fixable: false,
+        summary: "",
+        explanation: "",
+        commit_message: "",
+      }, { runUrl: run.html_url, branch: run.head_branch }))
+    }
+    return { fixable: false, diagnosis: parsed?.diagnosis }
+  }
+
+  const changed = await pushChanges(ctx, compiled.content, {
+    branch: bot(config).autofix?.open_pr === false ? run.head_branch : `${bot(config).autofix?.branch_prefix ?? "opencode/autofix-"}${run.head_branch}-${run.head_sha.slice(0, 7)}`,
+    openPr: bot(config).autofix?.open_pr !== false,
+    title: parsed.commit_message ?? `ci: fix ${run.name}`,
+    base: bot(config).autofix?.open_pr === false ? run.head_branch : (bot(config).base_branch ?? "main"),
+    body: autofixBody(config, parsed, { runUrl: run.html_url, branch: run.head_branch }),
+  })
+
+  if (changed?.pr && permission(config, "comment") === "allow") {
+    await github.comment(repo, changed.pr, autofixBody(config, parsed, { runUrl: run.html_url, branch: run.head_branch }))
+  }
+  return { fixable: true, pr: changed?.pr }
+}
+
+/** Read the tail of a long log without loading it all into the prompt. */
+export function tail(text: string, max: number) {
+  const cleaned = text.replace(/\u001b\[[0-9;]*m/g, "")
+  if (cleaned.length <= max) return cleaned
+  return "…(truncated)…\n" + cleaned.slice(-max)
+}
+
+// ------------------------------------------------------------------ commands
+
+export async function handleComment(
+  ctx: Context,
+  input: { body: string; actor: string; issueNumber: number; kind: "issue" | "pull_request"; permission: string | null; teams: string[] },
+) {
+  const { github, repo, config } = ctx
+  const invocation = parseCommandBody(ctx.config, input.body)
+  if (!invocation) return { skipped: true }
+
+  const actor: ActorContext = { login: input.actor, permission: input.permission, teams: input.teams }
+  const allowed = canRun(config, invocation, actor)
+  if (!allowed.ok) {
+    ctx.log(`command rejected: ${allowed.reason}`)
+    return { rejected: allowed.reason }
+  }
+
+  if (invocation.command === "help") {
+    await github.comment(repo, input.issueNumber, helpText(config))
+    return { replied: true }
+  }
+
+  if (invocation.command === "review") {
+    if (input.kind !== "pull_request") return { skipped: true }
+    return reviewPullRequest(ctx, { prNumber: input.issueNumber, extra: invocation.args.join(" ") })
+  }
+
+  if (invocation.command === "merge") {
+    return mergePull(ctx, input.issueNumber)
+  }
+
+  if (invocation.command === "close" || invocation.command === "reopen") {
+    const state = invocation.command === "close" ? "closed" : "open"
+    if (permission(config, "manage_issues") !== "allow") return { rejected: "manage_issues is not allowed" }
+    await github.updateIssue(repo, input.issueNumber, { state })
+    return { state }
+  }
+
+  if (invocation.command === "label") {
+    if (permission(config, "manage_issues") !== "allow") return { rejected: "manage_issues is not allowed" }
+    const add = invocation.args.filter((a) => !a.startsWith("-")).map((a) => a.replace(/^\+/, ""))
+    const remove = invocation.args.filter((a) => a.startsWith("-")).map((a) => a.slice(1))
+    if (add.length) await github.addLabels(repo, input.issueNumber, add)
+    for (const label of remove) {
+      await github.delete(`/repos/${repo.owner}/${repo.repo}/issues/${input.issueNumber}/labels/${encodeURIComponent(label)}`).catch(() => {})
+    }
+    return { labels: { add, remove } }
+  }
+
+  if (invocation.command === "assign") {
+    if (permission(config, "manage_issues") !== "allow") return { rejected: "manage_issues is not allowed" }
+    const users = invocation.args.map((a) => a.replace(/^@/, ""))
+    await github.addAssignees(repo, input.issueNumber, users)
+    return { assigned: users }
+  }
+
+  if (invocation.command === "describe") {
+    return describePull(ctx, input.issueNumber)
+  }
+
+  // Everything else is an agent task: explain, fix, test, docs, triage, answer, implement.
+  const issue = await github.getIssue(repo, input.issueNumber)
+  const mode: TaskMode = invocation.command === "implement" ? "implement" : "commands"
+  const compiled = compileConfig(config, { mode })
+  const prompt = commandPrompt({
+    config,
+    command: invocation.command,
+    args: invocation.args,
+    repo: `${repo.owner}/${repo.repo}`,
+    target: input.kind === "pull_request" ? `pull request #${input.issueNumber}` : `issue #${input.issueNumber}`,
+    actor: input.actor,
+    body: input.body,
+    context: `${issue.title}\n\n${issue.body ?? ""}\n\nFiles: ${(await listRootFiles(ctx)).slice(0, 200).join(", ")}`,
+  })
+
+  const result = await runWithPrompt(ctx, mode, prompt, compiled.content)
+
+  if (mode === "implement") {
+    const changed = await pushChanges(ctx, compiled.content, {
+      branch: `${bot(config).autofix?.branch_prefix ?? "opencode/"}cmd-${input.issueNumber}`,
+      openPr: true,
+      title: `feat: ${issue.title.slice(0, 60)}`,
+      base: bot(config).base_branch ?? "main",
+      body: result.text.slice(0, 4000),
+    })
+    if (changed) return { implemented: true, pr: changed.pr }
+  }
+
+  if (permission(config, "comment") === "allow") {
+    await github.comment(repo, input.issueNumber, commandReplyBody(config, result.text, { actor: input.actor, command: invocation.command }))
+  }
+  return { replied: true }
+}
+
+function parseCommandBody(config: BotConfig, body: string) {
+  // Imported lazily to keep the module graph small for the MCP entry point.
+  const { parseInvocation } = require("./commands.js") as typeof import("./commands.js")
+  return parseInvocation(body, config)
+}
+
+export async function mergePull(ctx: Context, number: number) {
+  const { github, repo, config } = ctx
+  const pull = await github.getPull(repo, number)
+  const isProtected = (bot(config).protected_branches ?? []).some((pattern) => matchGlob(pattern, pull.base.ref))
+  const gate = isProtected ? permission(config, "merge_protected") : permission(config, "merge_pull_requests")
+  if (gate !== "allow") return { rejected: `merge requires bot.permissions.${isProtected ? "merge_protected" : "merge_pull_requests"} = "allow"` }
+  if (pull.merged) return { skipped: true, reason: "already merged" }
+  const result = await github.mergePull(repo, number, { merge_method: "squash", commit_title: `${pull.title} (#${number})` })
+  return { merged: true, result }
+}
+
+export async function describePull(ctx: Context, number: number) {
+  const { github, repo, config } = ctx
+  const pull = await github.getPull(repo, number)
+  const compiled = compileConfig(config, { mode: "describe" })
+  const result = await runWithPrompt(ctx, "describe", describePrompt({
+    config,
+    repo: `${repo.owner}/${repo.repo}`,
+    prNumber: number,
+    base: pull.base.ref,
+    head: pull.head.ref,
+    currentBody: pull.body ?? "",
+    title: pull.title,
+  }), compiled.content)
+  if (permission(config, "manage_pull_requests") !== "allow") return { rejected: "manage_pull_requests is not allowed" }
+  await github.updatePull(repo, number, { body: result.text.trim() })
+  return { described: true }
+}
+
+// ------------------------------------------------------------------- helpers
+
+async function runWithPrompt(ctx: Context, mode: TaskMode, prompt: string, content: Record<string, unknown>) {
+  const resultPath = join(tmpdir(), `opencode-result-${Date.now()}.json`)
+  const env = { ...process.env, OPENCODE_RESULT_FILE: resultPath } as Record<string, string>
+  const model = typeof content.model === "string" ? content.model : undefined
+
+  ctx.log(`opencode run (${mode})${model ? ` with ${model}` : ""}`)
+  const result = await runOpencode({
+    message: `${prompt}\n\nThe result file is: ${resultPath}`,
+    cwd: ctx.workspace,
+    config: content,
+    model,
+    agent: "opencode-bot",
+    auto: true,
+    env,
+    live: feature(ctx.config, "live_log"),
+  })
+
+  let resultJson: unknown = null
+  try {
+    resultJson = await readResult(resultPath)
+    await rm(resultPath, { force: true })
+  } catch {
+    /* the agent may not have written it */
+  }
+
+  if (!result.ok) {
+    ctx.log(`run failed (exit ${result.exitCode}): ${result.error ?? ""}`)
+  }
+
+  return Object.assign(result, { resultJson })
+}
+
+/** Commit whatever the agent produced and push it to a branch, optionally opening a PR. */
+async function pushChanges(
+  ctx: Context,
+  _content: Record<string, unknown>,
+  options: { branch: string; openPr: boolean; title: string; base: string; body: string },
+) {
+  const { github, repo, config } = ctx
+  if (bot(config).write === false) {
+    ctx.log("bot.write is false; refusing to push")
+    return null
+  }
+  const current = await state(ctx.workspace)
+  if (!current.dirty) {
+    ctx.log("the agent produced no file changes")
+    return null
+  }
+  assertWorkflowWrites(config, current.changedFiles)
+  assertBranchWrites(config, options.branch)
+
+  const commit = await commitAll(ctx.workspace, options.title, config)
+  if (!commit) return null
+  ctx.log(`committed ${commit.files.length} file(s) as ${commit.sha.slice(0, 7)}`)
+
+  // Create the branch from the base, then push the commit onto it.
+  const base = await github.getRef(repo, options.base)
+  await github.createRef(repo, options.branch, base.object.sha).catch(() => {})
+  await push(ctx.workspace, options.branch, config)
+
+  if (!options.openPr) return { branch: options.branch, pr: null }
+
+  const pull = await github.createPull(repo, {
+    title: options.title.slice(0, 200),
+    head: options.branch,
+    base: options.base,
+    body: options.body,
+  })
+  ctx.log(`opened PR #${pull.number}`)
+  return { branch: options.branch, pr: pull.number }
+}
+
+async function listRootFiles(ctx: Context) {
+  try {
+    const entries = await ctx.github.listDir(ctx.repo, "")
+    return entries.filter((entry) => entry.type === "file").map((entry) => entry.name)
+  } catch {
+    return []
+  }
+}
+
+// ------------------------------------------------------------------- dispatch
+
+export type EventName =
+  | "pull_request"
+  | "issue_comment"
+  | "pull_request_review_comment"
+  | "workflow_run"
+  | "push"
+  | "workflow_dispatch"
+
+/** Route a decoded GitHub event to the matching handler. */
+export async function dispatch(ctx: Context, event: EventName, payload: any) {
+  switch (event) {
+    case "pull_request": {
+      const action = payload.action
+      if (!["opened", "reopened", "synchronize", "ready_for_review"].includes(action)) return { skipped: true }
+      return reviewPullRequest(ctx, { prNumber: payload.pull_request.number })
+    }
+    case "issue_comment": {
+      if (payload.action !== "created") return { skipped: true }
+      const isPull = Boolean(payload.issue.pull_request)
+      return handleComment(ctx, {
+        body: payload.comment.body ?? "",
+        actor: payload.comment.user.login,
+        issueNumber: payload.issue.number,
+        kind: isPull ? "pull_request" : "issue",
+        permission: null,
+        teams: [],
+      })
+    }
+    case "workflow_run": {
+      if (payload.action !== "completed") return { skipped: true }
+      return handleWorkflowFailure(ctx, payload.workflow_run.id)
+    }
+    case "push": {
+      if (!feature(ctx.config, "commit_review")) return { skipped: true }
+      return { skipped: true, reason: "commit_review is not implemented for push payloads yet" }
+    }
+    case "workflow_dispatch": {
+      const command = payload.inputs?.command ?? "review"
+      if (command === "review" && payload.inputs?.pr) {
+        return reviewPullRequest(ctx, { prNumber: Number(payload.inputs.pr) })
+      }
+      if (payload.inputs?.issue) {
+        return handleIssue(ctx, Number(payload.inputs.issue), command)
+      }
+      return { skipped: true }
+    }
+    default:
+      return { skipped: true }
+  }
+}
