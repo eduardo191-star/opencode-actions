@@ -280,12 +280,15 @@ runs:
 
         BIN="$RUNNER_TEMP/opencode-actions/node_modules/@eduardo191labs/opencode-actions/dist/cli.js"
 
+        # stdout is the machine-readable result and stderr is the live log, so
+        # they cannot share a pipe. Writing stderr straight to the job's own
+        # stderr is what makes the run visible while it happens: buffering it to
+        # a file and printing it at the end gives a blank log for minutes, which
+        # is indistinguishable from a hang.
         set +e
-        OUTPUT=$(node "$BIN" "${ARGS[@]}" 2> "$RUNNER_TEMP/opencode-actions.log")
+        OUTPUT=$(node "$BIN" "${ARGS[@]}")
         STATUS=$?
         set -e
-
-        cat "$RUNNER_TEMP/opencode-actions.log" >&2
 
         echo "result<<__EOF__" >> "$GITHUB_OUTPUT"
         echo "$OUTPUT" >> "$GITHUB_OUTPUT"

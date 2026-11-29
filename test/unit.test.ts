@@ -289,10 +289,14 @@ test("workflow templates are valid and self-consistent", () => {
   assert.equal(files.length, 1)
   assert.equal(files[0]!.path, ".github/workflows/opencode.yml")
 
-  // Every event the bot acts on is a trigger of that one file.
+  // One trigger, because the worker owns the decision. Native triggers alongside
+  // it ran every event twice: once by GitHub, once by the dispatch.
   const content = files[0]!.content
-  for (const event of ["pull_request", "issue_comment", "pull_request_review_comment", "issues", "workflow_run"]) {
-    assert.ok(content.includes(event), `missing the ${event} trigger`)
+  // Scoped to the `on:` block: `issues:` also appears under `permissions`.
+  const triggers = content.slice(content.indexOf("\non:"), content.indexOf("permissions:"))
+  assert.ok(triggers.includes("repository_dispatch"), "the dispatch trigger")
+  for (const native of ["pull_request:", "issue_comment:", "issues:", "workflow_run:"]) {
+    assert.ok(!new RegExp(`^\\s+${native}`, "m").test(triggers), `no native ${native} trigger`)
   }
   // One job, so one runner per event.
   assert.equal((content.match(/^jobs:/gm) ?? []).length, 1)
