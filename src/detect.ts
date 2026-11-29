@@ -147,6 +147,22 @@ export async function detect(github: GitHub, ref: RepoRef): Promise<Detection> {
 }
 
 /**
+ * The whole point of the app is that the bot acts as itself, not as the
+ * repository's `GITHUB_TOKEN`. A `permissions:` block also *caps*
+ * `GITHUB_TOKEN`, which is a separate credential, so both exist side by side:
+ * the app token does the writing, and `GITHUB_TOKEN` keeps a narrow read scope
+ * for anything else a step might touch.
+ *
+ * The action mints the installation token on every run, so what travels in the
+ * repository secrets is the app id and private key, never a token that would
+ * expire within the hour.
+ */
+export const APP_CREDENTIAL_ENV = [
+  `          OPENCODE_APP_ID: \${{ secrets.OPENCODE_APP_ID }}`,
+  `          OPENCODE_APP_PRIVATE_KEY: \${{ secrets.OPENCODE_APP_PRIVATE_KEY }}`,
+].join("\n")
+
+/**
  * The set of workflows the installer writes into a repository. Each one is
  * narrow: it only runs on its own event, so a repository with a busy PR queue
  * does not spend runners on unrelated events.
@@ -207,7 +223,7 @@ jobs:
           github-token: \${{ secrets.GITHUB_TOKEN }}
 ${common}
         env:
-          FREEPI_JWT: \${{ secrets.FREEPI_JWT }}
+          FREEPI_JWT: \${{ secrets.FREEPI_JWT }}\n          \${APP_CREDENTIAL_ENV}
 `,
     },
     {
@@ -240,7 +256,7 @@ jobs:
           github-token: \${{ secrets.GITHUB_TOKEN }}
 ${common}
         env:
-          FREEPI_JWT: \${{ secrets.FREEPI_JWT }}
+          FREEPI_JWT: \${{ secrets.FREEPI_JWT }}\n          \${APP_CREDENTIAL_ENV}
 `,
     },
     {
@@ -268,7 +284,7 @@ jobs:
           github-token: \${{ secrets.GITHUB_TOKEN }}
 ${common}
         env:
-          FREEPI_JWT: \${{ secrets.FREEPI_JWT }}
+          FREEPI_JWT: \${{ secrets.FREEPI_JWT }}\n          \${APP_CREDENTIAL_ENV}
 `,
     },
     {
@@ -302,7 +318,7 @@ jobs:
           github-token: \${{ secrets.GITHUB_TOKEN }}
 ${common}
         env:
-          FREEPI_JWT: \${{ secrets.FREEPI_JWT }}
+          FREEPI_JWT: \${{ secrets.FREEPI_JWT }}\n          \${APP_CREDENTIAL_ENV}
 `,
     },
     {
@@ -332,7 +348,7 @@ jobs:
           github-token: \${{ secrets.GITHUB_TOKEN }}
 ${common}
         env:
-          FREEPI_JWT: \${{ secrets.FREEPI_JWT }}
+          FREEPI_JWT: \${{ secrets.FREEPI_JWT }}\n          \${APP_CREDENTIAL_ENV}
 `,
     },
   ]

@@ -1,5 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { createVerify, generateKeyPairSync } from "node:crypto"
 import { parseYaml, parseConfigText, mergeConfig } from "../dist/loader.js"
 import { DEFAULT_CONFIG } from "../dist/config.js"
 import { parseInvocation, canRun } from "../dist/commands.js"
@@ -330,7 +331,6 @@ test("botMentioned only matches the configured name or prefix", () => {
 // is worth asserting: backdated iat, a ten-minute ceiling and the numeric app
 // id as issuer, never the client id.
 test("appJwt signs the claims GitHub requires", () => {
-  const { generateKeyPairSync } = require("node:crypto") as typeof import("node:crypto")
   const { privateKey } = generateKeyPairSync("rsa", {
     modulusLength: 2048,
     publicKeyEncoding: { type: "spki", format: "pem" },
@@ -350,7 +350,6 @@ test("appJwt signs the claims GitHub requires", () => {
   assert.ok(claims.exp - claims.iat <= 600, "under the ten-minute maximum")
 
   // The signature must verify with the public half, or GitHub rejects it.
-  const { createVerify } = require("node:crypto") as typeof import("node:crypto")
   const verifier = createVerify("RSA-SHA256")
   verifier.update(`${header}.${payload}`)
   assert.ok(verifier.verify(privateKey, Buffer.from(signature.replace(/-/g, "+").replace(/_/g, "/"), "base64")))

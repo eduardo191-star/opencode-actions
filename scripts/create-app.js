@@ -25,6 +25,7 @@ import { join, resolve, dirname } from "node:path"
 import { fileURLToPath } from "node:url"
 import { execFileSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
+import { createRequire } from "node:module"
 
 const here = dirname(fileURLToPath(import.meta.url))
 const root = resolve(here, "..")
@@ -60,6 +61,27 @@ const form = `<html><body>
 </form>
 <script>document.getElementById("manifest").value = document.getElementById("m").value; document.getElementById("f").submit();</script>
 </body></html>`
+
+/**
+ * crypto_box_seal, which is what a repository secret requires. `sodium-native`
+ * is an optional install; without it the caller is told to set the secret by
+ * hand rather than guessing at an encryption nobody verified.
+ */
+async function seal(value, publicKeyBase64) {
+  const sodium = (() => {
+    try {
+      return createRequire(import.meta.url)("sodium-native")
+    } catch {
+      return null
+    }
+  })()
+  if (!sodium) throw new Error("sealing a secret needs `sodium-native`: npm i -g sodium-native")
+  const key = Buffer.from(publicKeyBase64, "base64")
+  const message = Buffer.from(value, "utf8")
+  const sealed = Buffer.alloc(message.length + sodium.crypto_box_SEALBYTES)
+  sodium.crypto_box_seal(sealed, message, key)
+  return sealed.toString("base64")
+}
 
 /** POST /app-manifests/{code}/conversions; no auth needed, the code is the grant. */
 async function convert(code) {
@@ -128,8 +150,25 @@ async function main() {
   )
 
   if (args.apply) {
-    execFileSync("gh", ["secret", "set", "OPENCODE_APP_ID", "-R", target, "-b", String(app.id)], { stdio: "inherit" })
-    execFileSync("gh", ["secret", "set", "OPENCODE_APP_PRIVATE_KEY", "-R", target, "-f", keyFile], { stdio: "inherit" })
+    // `gh` prints the value it read when the file confuses its parser, which
+    // would put the private key in the terminal and in any captured log. The
+    // API takes the base64 payload directly, so nothing is echoed.
+    const token = execFileSync("gh", ["auth", "token"], { encoding: "utf8" }).trim()
+    const api = async (name, value) => {
+      const res = await fetch(`https://api.github.com/repos/${target}/actions/secrets/public-key`, {
+        headers: { accept: "application/vnd.github+json", authorization: `Bearer ${token}`, "user-agent": "opencode-actions-bootstrap" },
+      })
+      const { key, key_id } = await res.json()
+      const sealed = await seal(value, key)
+      const put = await fetch(`https://api.github.com/repos/${target}/actions/secrets/${name}`, {
+        method: "PUT",
+        headers: { accept: "application/vnd.github+json", authorization: `Bearer ${token}`, "user-agent": "opencode-actions-bootstrap", "content-type": "application/json" },
+        body: JSON.stringify({ encrypted_value: sealed, key_id }),
+      })
+      if (!put.ok) throw new Error(`${name}: ${put.status} ${(await put.text()).slice(0, 200)}`)
+    }
+    await api("OPENCODE_APP_ID", String(app.id))
+    await api("OPENCODE_APP_PRIVATE_KEY", app.pem.trim())
     console.error(`✓ secrets OPENCODE_APP_ID and OPENCODE_APP_PRIVATE_KEY written to ${target}`)
   }
 
