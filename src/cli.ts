@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { existsSync } from "node:fs"
 import { GitHub, repoFromEnv, tokenFromEnv } from "./github.js"
+import { appClient, appCredentialsFromEnv, findInstallation, installationToken } from "./app-auth.js"
 import { loadConfig, resolveSecretEnv, providerAuthPlan } from "./loader.js"
 import { compileConfig, describeCapabilities } from "./compile.js"
 import { createRenderer } from "./runner.js"
@@ -36,9 +37,29 @@ async function main() {
   const options = parseArgs(process.argv.slice(2))
   const workspace = options.workspace ?? process.env.GITHUB_WORKSPACE ?? process.cwd()
 
-  const token = tokenFromEnv()
-  const github = new GitHub({ token })
   const repo = repoFromEnv()
+
+  // A GitHub App installation token is preferred when the workflow carries the
+  // app credentials: it is scoped to the installed repositories and to the
+  // permissions the owner granted, so it cannot write anywhere else. The token
+  // is also exported as GITHUB_TOKEN because `git push` reads it from there.
+  const app = appCredentialsFromEnv()
+  let token: string
+  if (app) {
+    const installation = await findInstallation(appClient(app), repo.owner, repo.repo)
+    if (!installation) {
+      const slug = process.env.OPENCODE_APP_SLUG ?? "opencode-actions"
+      throw new Error(
+        `the GitHub App is not installed on ${repo.owner}/${repo.repo}; install it at https://github.com/apps/${slug}/installations/new`,
+      )
+    }
+    token = (await installationToken(app, installation.id)).token
+    process.env.GITHUB_TOKEN = token
+  } else {
+    token = tokenFromEnv()
+  }
+
+  const github = new GitHub({ token })
 
   const { config, sources } = await loadConfig({
     workspace,
@@ -214,6 +235,8 @@ Flags:
 
 Environment:
   GITHUB_TOKEN           Required
+  OPENCODE_APP_ID        GitHub App id (preferred over GITHUB_TOKEN)
+  OPENCODE_APP_PRIVATE_KEY  GitHub App private key (PEM)
   GITHUB_REPOSITORY      Required, "owner/repo"
   GITHUB_EVENT_PATH      Event payload path
   OPENCODE_BOT_MODEL     Override the model

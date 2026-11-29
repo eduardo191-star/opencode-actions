@@ -247,8 +247,18 @@ When `config-repo` is **private**, pass `config-token` with a token that can rea
 
 The installer detects the stack in each repository (Node, Rust, Go, Python, JVM,
 Ruby, PHP, C/C++, .NET, Swift, Dart), skips archived, disabled and forked ones, and
-writes three narrow workflows that only touch files it owns. Re-running is safe: a
-workflow file without the bot marker is never overwritten.
+writes the workflows that only touch files it owns. Re-running is safe: a workflow
+file without the bot marker is never overwritten.
+
+**It installs itself.** The `Install` workflow runs every six hours with `--auto`,
+which treats a repository that already has the bot as skipped. A new repository is
+picked up on the next pass, and one where the bot was removed is repaired. No person
+runs anything.
+
+With the GitHub App configured (next section) no personal token is involved. Without
+it, the workflow falls back to `OPENCODE_INSTALL_TOKEN`, a fine-grained token with
+**Administration: write** on the target repositories; `GITHUB_TOKEN` cannot install
+into other repositories.
 
 ```bash
 # Preview
@@ -277,9 +287,55 @@ on:
       dry_run: { type: boolean, default: true }
 ```
 
-It needs `OPENCODE_INSTALL_TOKEN`, a fine-grained token with **Administration:
-write** on the target repositories, because writing workflows and secrets through
-the API requires it. `GITHUB_TOKEN` cannot install into other repositories.
+The workflow needs `OPENCODE_APP_ID` and `OPENCODE_APP_PRIVATE_KEY`, or
+`OPENCODE_INSTALL_TOKEN` as a fallback.
+
+### A GitHub App, so new repositories are covered on their own
+
+The installer can act as a **GitHub App** instead of a personal token. That changes
+three things worth understanding:
+
+| | `GITHUB_TOKEN` / PAT | GitHub App installation token |
+|---|---|---|
+| Scope | one repository (or everything a PAT can reach) | only the repositories the owner picked |
+| Lifetime | the workflow run / until the PAT expires | one hour, minted per run |
+| New repositories | never found | covered as soon as the installation covers the account |
+| Writing workflows and secrets | needs an admin PAT | granted by the manifest, per permission |
+
+Create the app once:
+
+```bash
+node scripts/create-app.js --owner <you>
+```
+
+It opens one page, GitHub asks you to confirm, and the app id and private key are
+written as `OPENCODE_APP_ID` and `OPENCODE_APP_PRIVATE_KEY`. Then install it:
+
+<https://github.com/apps/opencode-actions/installations/new>
+
+Pick the account and **All repositories** if new repositories should be covered
+automatically, or a selection if the bot should never touch the rest.
+
+The manifest in `github-app-manifest.json` requests only what the bot uses:
+
+```json
+"contents": "write", "pull_requests": "write", "issues": "write",
+"workflows": "write", "actions": "read", "checks": "read",
+"metadata": "read", "administration": "read"
+```
+
+`administration: read` is what lets the installer see whether a repository already
+has the bot; `workflows: write` is what lets it commit the five workflow files.
+
+At run time the CLI exchanges the app JWT for an installation token for the
+repository in the event, sets it as `GITHUB_TOKEN` (so `git push` keeps working)
+and proceeds exactly as before. If the app is not installed on a repository, the
+run fails with the install URL instead of writing anything.
+
+The `Install` workflow uses the same credentials: discovery lists
+`/installation/repositories`, which includes a repository created seconds earlier,
+so **a new repository is picked up by the next scheduled pass with nobody doing
+anything**. The schedule is every six hours.
 
 ### Detecting a repository
 

@@ -7,16 +7,26 @@
  * For each repository it:
  *   1. detects the stack (so the config can pick test/build commands),
  *   2. skips archived, disabled and forked repositories,
- *   3. writes the three narrow workflows, replacing only files it owns,
+ *   3. writes the five workflows, one per event, replacing only files it owns,
  *   4. copies FREEPI_JWT from the user's environment into the repository secret,
  *   5. enables the permissions the workflows declare.
  *
  * Re-running is idempotent: the workflows carry a marker, and a file that lacks
  * the marker is never overwritten.
+ *
+ * With GitHub App credentials in the environment, discovery goes through
+ * `/installation/repositories` instead of the account's repository list, so a
+ * repository created after the app was installed is found on the next run.
  */
 import { createRequire } from "node:module"
 import { GitHub, parseRepo } from "./github.js"
 import { detect, workflowTemplates } from "./detect.js"
+import {
+  appCredentialsFromEnv,
+  appJwt,
+  findInstallation,
+  installationRepos,
+} from "./app-auth.js"
 
 const MARKER = "uses: eduardo191-star/opencode-actions@"
 
@@ -42,10 +52,15 @@ interface InstallOptions {
 
 async function main() {
   const options = parseArgs(process.argv.slice(2))
-  const github = new GitHub({ token: options.token })
+  const app = appCredentialsFromEnv()
+  const github = new GitHub({ token: app ? appJwt(app) : options.token })
 
-  const repos = options.repo ? [parseRepo(`${options.owner}/${options.repo}`)] : await listRepos(github, options)
-  console.error(`→ ${repos.length} repositories selected`)
+  // Discovery through the app is the reason the app exists: the set of
+  // repositories is whatever the installation can see, so a repository created
+  // after this run is picked up by the next one with no webhook and no personal
+  // token. Without app credentials, fall back to the account's repository list.
+  const repos = await selectRepos(github, options, Boolean(app))
+  console.error(`→ ${repos.length} repositories selected (${app ? "GitHub App" : "account token"})`)
 
   const results: { repo: string; action: string; detail?: string }[] = []
 
@@ -122,6 +137,53 @@ async function main() {
   }
   process.stdout.write(JSON.stringify(summary, null, 2) + "\n")
   if (summary.failed) process.exitCode = 1
+}
+
+async function selectRepos(github: GitHub, options: InstallOptions, useApp: boolean) {
+  if (options.repo) {
+    const ref = parseRepo(`${options.owner}/${options.repo}`)
+    return [ref]
+  }
+  if (!useApp) return listRepos(github, options)
+
+  const candidates = await listAllInstalledRepos(github, options.owner)
+  return candidates
+    .filter((repo) => {
+      if (options.onlyPublic && repo.private) return false
+      if (!options.includeArchived && repo.archived) return false
+      if (!options.includeForks && repo.fork) return false
+      if (repo.disabled) return false
+      if (options.exclude.some((pattern) => repo.repo === pattern || `${repo.owner}/${repo.repo}` === pattern)) return false
+      return true
+    })
+    .map((repo) => ({ owner: repo.owner, repo: repo.repo }))
+}
+
+/**
+ * Every repository reachable by the app installation that covers `owner`.
+ *
+ * An account-level installation covers future repositories automatically, so
+ * this call sees a repository seconds after it is created. A repository-scoped
+ * installation returns exactly its one repository, which is correct too.
+ */
+async function listAllInstalledRepos(github: GitHub, owner: string) {
+  const owners = owner.startsWith("org:") ? [owner.slice(4)] : [owner]
+  const ownNames = new Set<string>()
+  for (const account of owners) {
+    const installation = await findInstallation(github, account).catch(() => null)
+    if (!installation) {
+      console.error(`· no app installation for ${account}`)
+      continue
+    }
+    ownNames.add(account)
+  }
+  if (!ownNames.size) return []
+
+  // The caller already holds an app JWT client, so the installation's
+  // repositories are one call away. A repository created a second ago is
+  // already listed here.
+  const repos = await installationRepos(github)
+  return repos.filter((repo) => ownNames.has(repo.owner))
 }
 
 async function listRepos(github: GitHub, options: InstallOptions) {

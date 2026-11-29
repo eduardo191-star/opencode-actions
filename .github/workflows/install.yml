@@ -60,8 +60,12 @@ jobs:
       - name: Install
         id: install
         env:
-          # A fine-grained token with administration:write on the target
-          # repositories is required to write workflows and secrets.
+          # Preferred: act as the GitHub App. Its installation token is scoped
+          # to the repositories the owner approved, and discovery happens
+          # through the installation, so a new repository is found on its own.
+          OPENCODE_APP_ID: ${{ secrets.OPENCODE_APP_ID }}
+          OPENCODE_APP_PRIVATE_KEY: ${{ secrets.OPENCODE_APP_PRIVATE_KEY }}
+          # Fallback when the app is not configured yet.
           GITHUB_TOKEN: ${{ secrets.OPENCODE_INSTALL_TOKEN }}
           FREEPI_JWT: ${{ secrets.FREEPI_JWT }}
           INPUT_OWNER: ${{ inputs.owner }}

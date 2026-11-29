@@ -1,0 +1,23 @@
+{
+  "name": "OpenCode Actions",
+  "url": "https://github.com/eduardo191-star/opencode-actions",
+  "description": "Autonomous GitHub bot on OpenCode: reviews pull requests with inline suggestions, triages issues, answers on diff lines, reviews commits and repairs failing workflows.",
+  "public": false,
+  "hook_attributes": {
+    "url": "https://github.com/eduardo191-star/opencode-actions",
+    "active": false
+  },
+  "redirect_url": "https://github.com/eduardo191-star/opencode-actions",
+  "setup_url": "https://github.com/eduardo191-star/opencode-actions#installed",
+  "default_permissions": {
+    "contents": "write",
+    "pull_requests": "write",
+    "issues": "write",
+    "workflows": "write",
+    "actions": "read",
+    "checks": "read",
+    "metadata": "read",
+    "administration": "read"
+  },
+  "default_events": []
+}

@@ -9,6 +9,7 @@ import { assertWorkflowWrites, assertBranchWrites, PermissionError } from "../di
 import { detectStack, workflowTemplates } from "../dist/detect.js"
 import { reviewThreadPrompt, wantsFix } from "../dist/review-thread.js"
 import { botMentioned } from "../dist/actions.js"
+import { appJwt, appCredentialsFromEnv } from "../dist/app-auth.js"
 
 // A configuration file is user input: a parse bug silently changes bot behaviour,
 // so the parser gets real fixtures rather than round-trip assertions.
@@ -320,4 +321,50 @@ test("botMentioned only matches the configured name or prefix", () => {
   assert.equal(botMentioned("@opencode what is this?", DEFAULT_CONFIG), true)
   assert.equal(botMentioned("/bot explain", DEFAULT_CONFIG), true)
   assert.equal(botMentioned("looks fine to me", DEFAULT_CONFIG), false)
+})
+
+// ------------------------------------------------------------ GitHub App
+
+// The JWT is the only credential that can ask GitHub which repositories the app
+// was installed on. A wrong claim means discovery fails silently, so the shape
+// is worth asserting: backdated iat, a ten-minute ceiling and the numeric app
+// id as issuer, never the client id.
+test("appJwt signs the claims GitHub requires", () => {
+  const { generateKeyPairSync } = require("node:crypto") as typeof import("node:crypto")
+  const { privateKey } = generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: "spki", format: "pem" },
+    privateKeyEncoding: { type: "pkcs8", format: "pem" },
+  })
+
+  const now = 1_700_000_000_000
+  const token = appJwt({ appId: "12345", privateKey }, now)
+  const [header, payload, signature] = token.split(".")
+  assert.ok(header && payload && signature, "three segments")
+
+  const decode = (part: string) => JSON.parse(Buffer.from(part.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString())
+  assert.equal(decode(header).alg, "RS256")
+  const claims = decode(payload)
+  assert.equal(claims.iss, "12345")
+  assert.equal(claims.iat, now / 1000 - 60)
+  assert.ok(claims.exp - claims.iat <= 600, "under the ten-minute maximum")
+
+  // The signature must verify with the public half, or GitHub rejects it.
+  const { createVerify } = require("node:crypto") as typeof import("node:crypto")
+  const verifier = createVerify("RSA-SHA256")
+  verifier.update(`${header}.${payload}`)
+  assert.ok(verifier.verify(privateKey, Buffer.from(signature.replace(/-/g, "+").replace(/_/g, "/"), "base64")))
+})
+
+test("appJwt rejects a client id where the app id belongs", () => {
+  assert.throws(() => appJwt({ appId: "Iv1.abc123", privateKey: "x" }), /numeric app id/)
+})
+
+test("appCredentialsFromEnv needs both halves", () => {
+  assert.equal(appCredentialsFromEnv({}), null)
+  assert.equal(appCredentialsFromEnv({ OPENCODE_APP_ID: "1" }), null)
+  assert.deepEqual(appCredentialsFromEnv({ OPENCODE_APP_ID: " 1 ", OPENCODE_APP_PRIVATE_KEY: "k" }), {
+    appId: "1",
+    privateKey: "k",
+  })
 })
