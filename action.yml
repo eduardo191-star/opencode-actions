@@ -34,6 +34,10 @@ inputs:
     description: "Token for the OpenCode service, if you use a managed provider."
     required: false
     default: ""
+  plugins:
+    description: "Space-separated npm packages installed and registered with OpenCode, e.g. '@eduardo191labs/opencode-free-pi@latest'."
+    required: false
+    default: ""
   model:
     description: "Override the model, 'provider/model#variant'."
     required: false
@@ -103,7 +107,7 @@ runs:
           echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
         fi
-        opencode --version
+        "$HOME/.opencode/bin/opencode" --version 2>/dev/null || opencode --version
 
     - name: Install the bot package
       shell: bash
@@ -111,6 +115,72 @@ runs:
         set -euo pipefail
         npm install --prefix "$RUNNER_TEMP/opencode-actions" \
           @eduardo191labs/opencode-actions@${{ github.action_ref || 'latest' }} --no-audit --no-fund
+
+    - name: Install and register plugins
+      if: inputs.plugins != ''
+      shell: bash
+      env:
+        PLUGINS: ${{ inputs.plugins }}
+      run: |
+        set -euo pipefail
+        # Install globally so OpenCode resolves the package from node_modules,
+        # which is the only location the plugin runtime supports.
+        for pkg in $PLUGINS; do
+          echo "→ installing $pkg"
+          npm install -g "$pkg" --no-audit --no-fund
+        done
+
+        # Register each plugin in the OpenCode config without clobbering an
+        # existing file. The package postinstall normally does this, but npm
+        # blocks lifecycle scripts unless they are approved, so do it here.
+        node - <<'NODE'
+        const { readFileSync, writeFileSync, existsSync, mkdirSync } = require("node:fs")
+        const { join } = require("node:path")
+        const dir = join(process.env.HOME, ".config", "opencode")
+        const file = join(dir, "opencode.json")
+        mkdirSync(dir, { recursive: true })
+
+        let config = {}
+        if (existsSync(file)) {
+          try {
+            config = JSON.parse(readFileSync(file, "utf8"))
+          } catch (error) {
+            throw new Error(`${file} is not valid JSON: ${error.message}`)
+          }
+        }
+        const plugins = new Set(Array.isArray(config.plugins) ? config.plugins : [])
+        for (const pkg of (process.env.PLUGINS || "").split(/\s+/).filter(Boolean)) plugins.add(pkg)
+        config.plugins = [...plugins]
+        writeFileSync(file, JSON.stringify(config, null, 2) + "\n")
+        console.log("registered plugins:", config.plugins.join(", "))
+        NODE
+
+        # The plugin imports @opencode/plugin at runtime, so it can only be
+        # loaded from inside an OpenCode install. Verify the package and its
+        # entry point exist, then let OpenCode resolve it.
+        node - <<'NODE'
+        const { execSync } = require("node:child_process")
+        const { existsSync } = require("node:fs")
+        const { join } = require("node:path")
+        const root = execSync("npm root -g").toString().trim()
+        for (const pkg of (process.env.PLUGINS || "").split(/\s+/).filter(Boolean)) {
+          const dir = join(root, pkg.replace(/@latest$/, ""))
+          if (!existsSync(dir)) throw new Error(`plugin not installed: ${pkg}`)
+          const entry = join(dir, "dist", "index.js")
+          if (!existsSync(entry)) throw new Error(`plugin entry point missing: ${entry}`)
+          console.log("verified", pkg)
+        }
+        NODE
+
+    - name: Configure provider credentials
+      if: inputs.plugins != ''
+      shell: bash
+      run: |
+        set -euo pipefail
+        # Report which known provider variables are present without printing values.
+        for name in FREEPI_JWT ANTHROPIC_API_KEY OPENAI_API_KEY OPENROUTER_API_KEY; do
+          if [ -n "${!name:-}" ]; then echo "✓ $name is set"; else echo "· $name is not set"; fi
+        done
 
     - name: Run OpenCode Actions
       id: run
@@ -144,11 +214,12 @@ runs:
         if [ -n "${INPUT_PR:-}" ]; then ARGS+=(--pr "$INPUT_PR"); fi
         if [ -n "${INPUT_ISSUE:-}" ]; then ARGS+=(--issue "$INPUT_ISSUE"); fi
         if [ -n "${INPUT_RUN_ID:-}" ]; then ARGS+=(--run-id "$INPUT_RUN_ID"); fi
-        if [ "${OPENCODE_LOG_STYLE:-}" = "none" ]; then ARGS+=(--quiet); fi
         if [ "${INPUT_DRY_RUN:-false}" = "true" ]; then ARGS+=(--dry-run); fi
 
+        BIN="$RUNNER_TEMP/opencode-actions/node_modules/@eduardo191labs/opencode-actions/dist/cli.js"
+
         set +e
-        OUTPUT=$(node "$RUNNER_TEMP/opencode-actions/node_modules/@eduardo191labs/opencode-actions/dist/cli.js" "${ARGS[@]}" 2> "$RUNNER_TEMP/opencode-actions.log")
+        OUTPUT=$(node "$BIN" "${ARGS[@]}" 2> "$RUNNER_TEMP/opencode-actions.log")
         STATUS=$?
         set -e
 
@@ -168,8 +239,7 @@ runs:
               if (parsed.posted) out.push("verdict=" + parsed.posted);
               if (parsed.review?.findings) out.push("findings=" + parsed.review.findings.length);
               if (parsed.pr) out.push("pr=" + parsed.pr);
-              if (parsed.review?.cost === undefined) {}
-              process.stdout.write(out.join("\n") + "\n");
+              if (out.length) process.stdout.write(out.join("\n") + "\n");
             } catch {}
           });
         ' >> "$GITHUB_OUTPUT"

@@ -1,0 +1,40 @@
+name: Commands
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: commands-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  command:
+    name: Handle /bot command
+    # Only run for comments that actually address the bot, so a normal
+    # discussion thread never burns a runner.
+    if: |
+      startsWith(github.event.comment.body, '/bot') ||
+      contains(github.event.comment.body, '\n/bot')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.issue.pull_request && format('refs/pull/{0}/head', github.event.issue.number) || github.event.repository.default_branch }}
+          fetch-depth: 0
+
+      - name: Run command
+        uses: ./
+        with:
+          event: issue_comment
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          config-repo: eduardo191-star/opencode-bot-config
+          plugins: '@eduardo191labs/opencode-free-pi@latest'
+          model: ${{ vars.OPENCODE_MODEL || 'free-pi/glm-5.3-flash' }}
+        env:
+          FREEPI_JWT: ${{ secrets.FREEPI_JWT }}

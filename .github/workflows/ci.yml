@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Build and test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Typecheck and build
+        run: npm run build
+
+      - name: Unit tests
+        run: node --test test/unit.test.ts
+
+      - name: Config schema is up to date
+        run: |
+          cp schemas/opencode-actions.schema.json /tmp/before.json
+          node scripts/gen-schema.js
+          diff -u /tmp/before.json schemas/opencode-actions.schema.json
+
+      - name: CLI smoke test
+        env:
+          GITHUB_TOKEN: x
+          GITHUB_REPOSITORY: eduardo191-star/opencode-actions
+        run: |
+          node dist/cli.js --mode config > out.json
+          node -e '
+            const config = JSON.parse(require("fs").readFileSync("out.json", "utf8"));
+            if (config.compiled.default_agent !== "opencode-bot") throw new Error("agent missing");
+            if (config.compiled.update !== "disable") throw new Error("update not pinned");
+            const edit = config.compiled.permissions.find((r) => r.action === "edit" && r.resource === "*");
+            if (!edit || edit.effect !== "deny") throw new Error("review can edit: " + JSON.stringify(edit));
+            console.log("compiled config ok:", config.compiled.permissions.length, "rules");
+          '
+
+      - name: Action metadata is valid
+        run: |
+          node -e '
+            const yaml = require("fs").readFileSync("action.yml", "utf8");
+            for (const key of ["name:", "description:", "inputs:", "runs:", "using: \"composite\""]) {
+              if (!yaml.includes(key)) throw new Error("action.yml missing " + key);
+            }
+            console.log("action.yml ok");
+          '
