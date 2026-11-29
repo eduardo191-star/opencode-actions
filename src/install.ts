@@ -205,14 +205,21 @@ async function selectRepos(github: GitHub, options: InstallOptions, app: AppCred
  * installation returns exactly its one repository, which is correct too.
  */
 async function listAllInstalledRepos(github: GitHub, owner: string, credentials: AppCredentials) {
-  const owners = new Set<string>()
-  // An explicit target narrows the result; the default is everything the app
-  // was granted, which is what "install itself" means.
+  // A workflow passes `owner` because the CLI requires one, but in app mode the
+  // grant is the boundary: every installation the app has is in scope, and a
+  // repository the owner creates tomorrow appears here on its own. Filtering by
+  // the caller's login would silently skip a second account or an org.
   const target = owner.startsWith("org:") ? owner.slice(4) : owner
-  if (target) owners.add(target)
-
   const repos = await installationRepos(github, credentials)
-  return target ? repos.filter((repo) => repo.owner === target) : repos
+  if (!target) return repos
+
+  const filtered = repos.filter((repo) => repo.owner === target)
+  if (filtered.length) return filtered
+
+  // `owner` may be a repository owner that is simply spelled differently from
+  // the installation account (an org install covering a personal repo, or a
+  // login change). Falling back to the full grant is safer than doing nothing.
+  return repos
 }
 
 async function listRepos(github: GitHub, options: InstallOptions) {
