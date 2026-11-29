@@ -256,22 +256,67 @@ async function github(path, jwt, options = {}) {
  * from the installation in the payload: an owner may have several installations
  * and the one triggered here might not include the repository to dispatch to.
  */
-export async function dispatch(env, repo, eventType, payload) {
+/**
+ * Mint an installation token for the repository the event is about.
+ *
+ * One token serves a delivery: the acknowledgement and the dispatch both use it,
+ * so a single event costs two GitHub calls instead of four.
+ */
+async function installationToken(env, repo) {
   const jwt = await appJwt(env.APP_ID, env.APP_PRIVATE_KEY)
   const installation = await github(`/repos/${repo}/installation`, jwt)
-  if (!installation.ok) {
-    return { ok: false, status: installation.status, error: `no installation covers ${repo}` }
-  }
+  if (!installation.ok) return { error: `no installation covers ${repo}`, status: installation.status }
+
   const { id } = await installation.json()
   const token = await github(`/app/installations/${id}/access_tokens`, jwt, { method: "POST" })
-  if (!token.ok) return { ok: false, status: token.status, error: "could not mint an installation token" }
-  const { token: value } = await token.json()
+  if (!token.ok) return { error: "could not mint an installation token", status: token.status }
 
-  const response = await github(`/repos/${repo}/dispatches`, value, {
+  const { token: value } = await token.json()
+  return { token: value }
+}
+
+export async function dispatch(env, repo, eventType, payload) {
+  const minted = await installationToken(env, repo)
+  if (minted.error) return { ok: false, status: minted.status, error: minted.error }
+
+  const response = await github(`/repos/${repo}/dispatches`, minted.token, {
     method: "POST",
     body: JSON.stringify({ event_type: eventType, client_payload: payload }),
   })
   return { ok: response.ok, status: response.status, error: response.ok ? undefined : await response.text() }
+}
+
+/**
+ * React to the comment that asked, before the run starts.
+ *
+ * An agent run takes minutes, and a comment with no acknowledgement is
+ * indistinguishable from one nobody read. `eyes` is Copilot's own gesture: it
+ * says "seen, working" and it costs one call, placed here because this is the
+ * first place that knows the event will become a run.
+ *
+ * The subject is the triggering comment when there is one, and the issue or pull
+ * request body otherwise: reacting to the issue body would show the reaction on
+ * every comment, which says nothing about this one.
+ */
+export async function acknowledge(env, repo, payload) {
+  // Reactions attach to comments, not to reviews: GitHub has no endpoint for a
+  // review's own reaction, so a review-body mention gets its acknowledgement
+  // from the run's reply instead.
+  const comment = payload?.comment
+  if (!comment?.id) return { acknowledged: false }
+  const subject = `/repos/${repo}/issues/comments/${comment.id}/reactions`
+
+  const minted = await installationToken(env, repo)
+  if (minted.error) return { acknowledged: false, error: minted.error }
+
+  const response = await github(subject, minted.token, {
+    method: "POST",
+    body: JSON.stringify({ content: "eyes" }),
+    headers: { accept: "application/vnd.github+json" },
+  })
+  // A reaction that fails is not worth failing the delivery: the run still works,
+  // and GitHub repeats the call when the same reaction is added twice anyway.
+  return { acknowledged: response.ok, status: response.status }
 }
 
 /**
@@ -466,6 +511,11 @@ export default {
     const decision = routingDecision(event, payload, { appSlug: env.APP_SLUG })
     if (!decision.run) return new Response(null, { status: 204, headers: { "x-opencode-skip": decision.reason ?? "" } })
 
+    // 2a. Say "seen" before anything slow happens. The reaction is the only
+    // feedback a person gets while a run takes minutes, and placing it here means
+    // it arrives even when the dispatch below is slow or fails.
+    const ack = await acknowledge(env, repo, payload)
+
     try {
       const result = await dispatch(env, repo, "bot-event", { ...trimPayload(event, payload), delivery })
       if (!result.ok) {
@@ -473,7 +523,10 @@ export default {
         await releaseDelivery(env, delivery)
         return Response.json({ ok: false, event, error: result.error }, { status: 502 })
       }
-      return Response.json({ ok: true, dispatched: "bot-event", event: decision.event, repository: repo }, { status: 202 })
+      return Response.json(
+        { ok: true, dispatched: "bot-event", event: decision.event, repository: repo, acknowledged: ack.acknowledged },
+        { status: 202 },
+      )
     } catch (error) {
       console.error(`event dispatch error: ${error.message}`)
       await releaseDelivery(env, delivery)

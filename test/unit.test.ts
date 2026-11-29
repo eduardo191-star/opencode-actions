@@ -7,6 +7,7 @@ import { parseInvocation, canRun } from "../dist/commands.js"
 import { assigneeIsBot } from "../dist/actions.js"
 import { isGeneratedArtifact, withSkipCi } from "../dist/git.js"
 import { createRenderer } from "../dist/runner.js"
+import { subjectFor } from "../dist/signals.js"
 import { compileConfig, buildPermissionRules } from "../dist/compile.js"
 import { buildInlineComments, rightSideLines, matchGlob, tail } from "../dist/actions.js"
 import { assertWorkflowWrites, assertBranchWrites, PermissionError } from "../dist/git.js"
@@ -553,4 +554,17 @@ test("a very long tool output is bounded, keeping both ends", () => {
   assert.match(buffer, /line 199\b/)
   assert.match(buffer, /more lines/)
   assert.ok(buffer.split("\n").length < 60, "the log stays readable")
+})
+
+// The reaction belongs on the comment the person wrote, not on the thread: a
+// reaction on the issue body is invisible next to a new comment, and it would be
+// overwritten by the next one.
+test("a command's reaction targets its comment", () => {
+  const onComment = subjectFor({ number: 3, isPull: true, commentId: 99 })
+  assert.equal(onComment.kind, "comment")
+  assert.equal(onComment.commentId, 99)
+
+  const onIssue = subjectFor({ number: 3, isPull: true })
+  assert.equal(onIssue.kind, "pull")
+  assert.equal(onIssue.commentId, undefined)
 })

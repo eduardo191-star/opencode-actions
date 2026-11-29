@@ -406,7 +406,16 @@ export function tail(text: string, max: number) {
 
 export async function handleComment(
   ctx: Context,
-  input: { body: string; actor: string; issueNumber: number; kind: "issue" | "pull_request"; permission: string | null; teams: string[] },
+  input: {
+    body: string
+    actor: string
+    issueNumber: number
+    kind: "issue" | "pull_request"
+    /** The triggering comment, when the request came from one. */
+    commentId?: number
+    permission: string | null
+    teams: string[]
+  },
 ) {
   const { github, repo, config } = ctx
   const invocation = parseCommandBody(ctx.config, input.body)
@@ -426,7 +435,8 @@ export async function handleComment(
 
   // The run takes minutes. An acknowledgement at the start is the difference
   // between "working" and "ignored".
-  await react(github, repo, subjectFor({ number: input.issueNumber, isPull: input.kind === "pull_request" }), REACTIONS.accepted)
+  const subject = subjectFor({ number: input.issueNumber, isPull: input.kind === "pull_request", commentId: input.commentId })
+  await react(github, repo, subject, REACTIONS.accepted)
 
   if (invocation.command === "help") {
     await github.comment(repo, input.issueNumber, helpText(config))
@@ -565,7 +575,7 @@ ${result.text.slice(0, 4000)}`)
   if (permission(config, "comment") === "allow") {
     await github.comment(repo, input.issueNumber, commandReplyBody(config, result.text, { actor: input.actor, command: invocation.command }))
   }
-  await react(github, repo, subjectFor({ number: input.issueNumber, isPull: input.kind === "pull_request" }), REACTIONS.done)
+  await react(github, repo, subjectFor({ number: input.issueNumber, isPull: input.kind === "pull_request", commentId: input.commentId }), REACTIONS.done)
   return { replied: true }
 }
 
@@ -959,6 +969,9 @@ export async function dispatch(ctx: Context, event: EventName, payload: any) {
         actor: payload.comment.user.login,
         issueNumber: payload.issue.number,
         kind: isPull ? "pull_request" : "issue",
+        // The comment, not the thread: the reaction and the reply belong on the
+        // line the person actually wrote.
+        commentId: payload.comment.id,
         permission: null,
         teams: [],
       })
