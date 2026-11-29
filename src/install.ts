@@ -21,6 +21,7 @@
 import { createRequire } from "node:module"
 import { GitHub, parseRepo } from "./github.js"
 import { detect, workflowTemplates } from "./detect.js"
+import { SKIP_CI } from "./git.js"
 import {
   appCredentialsFromEnv,
   appJwt,
@@ -31,6 +32,13 @@ import {
 } from "./app-auth.js"
 
 const MARKER = "uses: eduardo191-star/opencode-actions@"
+
+/** `[skip ci]` on the subject line, which every workflow reads. */
+function withSkipCi(message: string) {
+  const subject = message.split("\n")[0] ?? message
+  if (subject.includes(SKIP_CI)) return message
+  return `${subject} ${SKIP_CI}${message.slice(subject.length)}`
+}
 
 interface InstallOptions {
   owner: string
@@ -296,7 +304,7 @@ async function removeRetiredWorkflows(github: GitHub, ref: { owner: string; repo
     if (!file || !file.content.includes(MARKER)) continue
     await github
       .delete(`/repos/${ref.owner}/${ref.repo}/contents/${path}`, {
-        message: `chore(install): remove ${path.split("/").pop()}, replaced by opencode.yml`,
+        message: withSkipCi(`chore(install): remove ${path.split("/").pop()}, replaced by opencode.yml`),
         sha: file.sha,
         branch,
       })
@@ -306,6 +314,17 @@ async function removeRetiredWorkflows(github: GitHub, ref: { owner: string; repo
   return removed
 }
 
+/**
+ * Commit through the contents API with `[skip ci]`.
+ *
+ * The contents API does not honour a workflow's own conditions: a commit made
+ * here is a real push by the app, and GitHub starts the repository's `push`
+ * workflows for it. Without the marker, installing into a repository triggers
+ * its CI, which posts results, which can trigger the bot, which commits again.
+ *
+ * `commitAll` adds the marker for commits made with git. This is the other path,
+ * and forgetting it here is exactly how the loop came back.
+ */
 async function putFile(
   github: GitHub,
   ref: { owner: string; repo: string },
@@ -316,7 +335,7 @@ async function putFile(
   sha?: string,
 ) {
   await github.put(`/repos/${ref.owner}/${ref.repo}/contents/${path}`, {
-    message,
+    message: withSkipCi(message),
     content: Buffer.from(content, "utf8").toString("base64"),
     branch,
     ...(sha ? { sha } : {}),
