@@ -49,7 +49,12 @@ jobs:
           node dist/cli.js --mode config > out.json
           node -e '
             const config = JSON.parse(require("fs").readFileSync("out.json", "utf8"));
-            if (config.compiled.default_agent !== "opencode-bot") throw new Error("agent missing");
+            // The default entry point is the review agent: `--mode config` compiles
+            // for review. Each task has its own agent, so the check names the one
+            // that mode selects rather than the old single agent.
+            if (config.compiled.default_agent !== "opencode-review") throw new Error("agent missing: " + config.compiled.default_agent);
+            if (!config.compiled.agents["opencode-issues"]) throw new Error("issues agent missing");
+            if (!config.compiled.agents["opencode-implement"]) throw new Error("implement agent missing");
             if (config.compiled.update !== "disable") throw new Error("update not pinned");
             const edit = config.compiled.permissions.find((r) => r.action === "edit" && r.resource === "*");
             if (!edit || edit.effect !== "deny") throw new Error("review can edit: " + JSON.stringify(edit));
