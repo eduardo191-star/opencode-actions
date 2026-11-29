@@ -94,18 +94,36 @@ jobs:
 
       - name: Check whether this version already exists
         id: exists
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          set +e
-          npm view "$(node -p "require('./package.json').name")@${{ steps.version.outputs.value }}" version >/dev/null 2>&1
-          FOUND=$?
-          set -e
-          if [ $FOUND -eq 0 ]; then
-            echo "already=true" >> "$GITHUB_OUTPUT"
-            echo "::notice::version already published; skipping npm"
+          set -euo pipefail
+          # `npm view` reads a local cache and missed a version published moments
+          # earlier, which made a real publish collide with itself. The registry
+          # document is the only source of truth.
+          NAME=$(node -p "require('./package.json').name")
+          VERSION="${{ steps.version.outputs.value }}"
+          ENCODED=$(node -p "encodeURIComponent(process.argv[1])" "$NAME")
+
+          PRESENT=$(curl -fsS -H 'Cache-Control: no-cache' \
+            "https://registry.npmjs.org/${ENCODED}" |
+            node -e '
+              let data = "";
+              process.stdin.on("data", (chunk) => (data += chunk));
+              process.stdin.on("end", () => {
+                try {
+                  const body = JSON.parse(data);
+                  const versions = body.versions || {};
+                  process.stdout.write(Object.prototype.hasOwnProperty.call(versions, process.argv[1]) ? "true" : "false");
+                } catch {
+                  process.stdout.write("false");
+                }
+              });
+            ' "$VERSION")
+
+          echo "already=$PRESENT" >> "$GITHUB_OUTPUT"
+          if [ "$PRESENT" = "true" ]; then
+            echo "::notice::$NAME@$VERSION already exists on npm; publishing is skipped"
           else
-            echo "already=false" >> "$GITHUB_OUTPUT"
+            echo "$NAME@$VERSION is not published yet"
           fi
 
       - name: Publish to npm

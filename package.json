@@ -20,9 +20,9 @@
     "ai-agent"
   ],
   "bin": {
-    "opencode-actions": "./dist/cli.js",
-    "opencode-actions-mcp": "./dist/mcp-server.js",
-    "opencode-actions-install": "./dist/install.js"
+    "opencode-actions": "dist/cli.js",
+    "opencode-actions-mcp": "dist/mcp-server.js",
+    "opencode-actions-install": "dist/install.js"
   },
   "exports": {
     ".": {
