@@ -56,9 +56,13 @@ manifest.url = `https://github.com/${target}`
 // an app exists, so they must be right at creation. The manifest already
 // declares the production webhook; `--webhook` overrides it for a different
 // deployment, and the absence of both leaves the hook inactive on purpose.
+// `installation` and `installation_repositories` are lifecycle events: GitHub
+// delivers them to every app and rejects them inside `default_events`
+// ("Default events unsupported"). They must not be listed.
+manifest.default_events = []
+
 if (args.webhook) {
   manifest.hook_attributes = { url: args.webhook, active: true }
-  manifest.default_events = ["installation", "installation_repositories"]
 } else if (!manifest.hook_attributes?.active) {
   manifest.hook_attributes = { url: `https://github.com/${target}`, active: false }
   manifest.default_events = []

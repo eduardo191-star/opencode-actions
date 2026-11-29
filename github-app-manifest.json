@@ -15,30 +15,24 @@
     "artifact_metadata": "write",
     "attestations": "write",
     "checks": "write",
-    "code_quality": "write",
+    "code_quality": "read",
     "codespaces": "write",
     "contents": "write",
-    "custom_properties_for_organizations": "write",
     "dependabot_secrets": "write",
     "deployments": "write",
-    "discussions": "write",
-    "email_addresses": "write",
     "environments": "write",
     "followers": "write",
-    "git_ssh_keys": "write",
+    "gists": "write",
     "gpg_keys": "write",
     "interaction_limits": "write",
     "issues": "write",
     "members": "write",
-    "merge_queues": "write",
     "metadata": "read",
-    "packages": "write",
     "pages": "write",
     "profile": "write",
     "pull_requests": "write",
     "repository_custom_properties": "write",
     "repository_hooks": "write",
-    "repository_projects": "write",
     "secret_scanning_alerts": "write",
     "secrets": "write",
     "security_events": "write",
@@ -47,8 +41,5 @@
     "vulnerability_alerts": "write",
     "workflows": "write"
   },
-  "default_events": [
-    "installation",
-    "installation_repositories"
-  ]
+  "default_events": []
 }
