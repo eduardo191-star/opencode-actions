@@ -429,6 +429,19 @@ opencode-actions --mode capabilities # what the bot may do on GitHub
 | `/bot close` / `/bot reopen` | Change issue or PR state. |
 | `/bot help` | List commands. |
 
+The bot answers to three shapes, and a bare mention counts:
+
+| You write | The bot does |
+|---|---|
+| `/bot review` | runs the `review` command |
+| `@opencode review` | the same |
+| `@opencode how does the retry loop work?` | `answer` — a mention with no keyword is a question |
+| `@opencode-actions-bot fix the null check` | the app slug works too, because that is what autocomplete inserts |
+
+Names are configurable: `bot.name` sets the primary mention and `bot.aliases`
+adds more, so `@bot` can coexist with the long slug. A mention inside an email
+address or a code fence is ignored.
+
 Commands also work in a **line comment on the diff**: GitHub sends the file, the line
 and the hunk, so the answer is posted in that same thread. A plain comment there is
 ignored unless the bot is mentioned, and `/bot fix` commits the change to the head
