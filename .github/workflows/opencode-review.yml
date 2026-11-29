@@ -7,6 +7,17 @@ permissions:
   contents: read
   pull-requests: write
   issues: write
+  checks: write
+  statuses: write
+  deployments: write
+  discussions: write
+  packages: write
+  actions: write
+  attestations: write
+  id-token: write
+  pages: write
+  security-events: write
+  models: read
 
 concurrency:
   group: opencode-${{ github.workflow }}-${{ github.ref }}
