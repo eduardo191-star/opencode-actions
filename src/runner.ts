@@ -273,7 +273,13 @@ export async function runOpencode(options: RunOptions): Promise<RunResult> {
   args.push(...(options.extraArgs ?? []))
 
   const executable = options.executable ?? env.OPENCODE_BIN ?? "opencode2"
-  const renderer = options.live ? createRenderer((env.OPENCODE_LOG_STYLE as RenderMode) ?? "github") : null
+  // The renderer writes to stderr, not stdout. The action captures stdout to
+  // read the run's machine-readable result (`OUTPUT=$(node ...)`), so anything
+  // written there is swallowed; stderr is the only channel that reaches the log.
+  // It also means a consumer piping stdout still gets clean JSON.
+  const renderer = options.live
+    ? createRenderer((env.OPENCODE_LOG_STYLE as RenderMode) ?? "github", process.stderr)
+    : null
 
   let reasoning = ""
   const result: RunResult = {

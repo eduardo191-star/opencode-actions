@@ -964,17 +964,14 @@ export async function dispatch(ctx: Context, event: EventName, payload: any) {
       })
     }
     case "issues": {
-      // Two ways in, and they mean different things:
-      //
-      //  - opened: triage. The report is read, diagnosed and labelled, but
-      //    nothing is written, because an issue is not yet a request to change
-      //    the code.
-      //  - assigned to the bot: implement. That is the Copilot gesture — a
-      //    person hands the work over — and it is the only signal that says the
-      //    change is wanted without anyone typing a command.
+      // An issue is a request to change the code. Opening one creates the work
+      // branch and the pull request, which is what Copilot does; triage alone
+      // left a diagnosis and no branch. Assigning is the same request made
+      // again, so a report someone had to hand over behaves identically.
       if (payload.action === "assigned") return assignedToBot(ctx, payload)
-      if (!["opened", "reopened"].includes(payload.action)) return { skipped: true }
-      return handleIssue(ctx, payload.issue.number, "triage")
+      if (payload.action === "opened") return handleIssue(ctx, payload.issue.number, "implement")
+      if (payload.action === "reopened") return handleIssue(ctx, payload.issue.number, "triage")
+      return { skipped: true }
     }
     case "pull_request_review_comment": {
       if (payload.action !== "created") return { skipped: true }

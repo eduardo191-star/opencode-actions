@@ -13,6 +13,9 @@ compatibility_date = "2026-01-01"
 workers_dev = true
 
 [vars]
+# The app's login is `${slug}[bot]`; a bare `[bot]` match would also catch
+# github-actions and any other app. Keep in step with the registered app.
+APP_SLUG = "opencode-actions-bot-new"
 APP_ID = "5976398"
 TARGET_REPO = "eduardo191-star/opencode-actions"
 

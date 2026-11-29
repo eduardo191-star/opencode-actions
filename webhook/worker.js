@@ -120,9 +120,13 @@ const IGNORED_ACTIONS = {
   issue_comment: ["deleted", "edited"],
   pull_request_review_comment: ["deleted"],
   pull_request_review: ["dismissed"],
-  // `assigned` is how a person hands an issue to the bot; `closed` closes the
-  // loop, and the rest carry no request.
-  issues: ["closed", "labeled", "unlabeled", "edited"],
+  // Only two actions are requests: `opened` (read it and implement — the
+  // Copilot flow) and `assigned` (a person handed it over). Everything else is
+  // bookkeeping. This list has to be exhaustive in the negative: GitHub sends
+  // `opened` with two or three additional deliveries — `assigned`,
+  // `status_changed` — for the same issue, and each one started its own run and
+  // its own branch before this was narrowed.
+  issues: ["closed", "labeled", "unlabeled", "edited", "status_changed", "reopened", "transferred", "typed", "untyped", "milestoned", "demilestoned"],
   pull_request: ["closed", "labeled", "unlabeled", "assigned", "edited", "review_requested"],
 }
 
@@ -134,7 +138,8 @@ const IGNORED_ACTIONS = {
  * test. Here it is a function with tests, and a "no" returns 204 without ever
  * touching GitHub Actions.
  */
-export function routingDecision(event, payload) {
+export function routingDecision(event, payload, options = {}) {
+  const env_slug = options.appSlug
   const action = payload?.action ?? ""
   const repo = payload?.repository
 
@@ -178,14 +183,22 @@ export function routingDecision(event, payload) {
 
   if (event === "issues") {
     if (IGNORED_ACTIONS.issues.includes(action)) return { run: false, reason: action }
-    return { run: true, event: "issues" }
+    if (action === "opened") return { run: true, event: "issues", intent: "implement" }
+    if (action === "assigned" && assigneeIsBot(payload?.assignee?.login, env_slug)) return { run: true, event: "issues", intent: "implement" }
+    if (action === "assigned") return { run: false, reason: "assigned to someone else" }
+    return { run: false, reason: action }
   }
 
   if (event === "workflow_run") {
     if (payload?.workflow_run?.conclusion !== "failure") return { run: false, reason: "run succeeded" }
     // The bot's own workflow failing must not trigger itself: one bad config
     // would otherwise loop until the rate limit stops it.
-    if (String(payload?.workflow_run?.name ?? "").toLowerCase() === "opencode") return { run: false, reason: "the bot's own workflow" }
+    // Every workflow the bot dispatches runs through this one, so its name is
+    // the same for all of them. A failure here is a bug in the bot, and
+    // replying with another run of the same broken workflow is a loop.
+    if (["opencode", "install"].includes(String(payload?.workflow_run?.name ?? "").toLowerCase())) {
+      return { run: false, reason: "the bot's own workflow" }
+    }
     return { run: true, event: "workflow_run" }
   }
 
@@ -196,6 +209,20 @@ export function routingDecision(event, payload) {
   }
 
   return { run: false, reason: `event ${event} is not handled` }
+}
+
+/**
+ * Is this assignee the bot itself?
+ *
+ * The app's login is `${slug}[bot]`, not `github-actions[bot]` — that is the
+ * token's identity, and matching it would make every assignment look like the
+ * bot's own.
+ */
+export function assigneeIsBot(login, appSlug) {
+  const value = String(login ?? "").toLowerCase()
+  if (!value) return false
+  const slug = String(appSlug ?? "opencode-actions-bot-new").toLowerCase()
+  return value === `${slug}[bot]` || value === slug
 }
 
 /** A `/command` or an `@mention`, the two ways a person addresses the bot. */
@@ -436,7 +463,7 @@ export default {
     }
 
     // 2. An event the bot acts on. The decision happens here, before a runner.
-    const decision = routingDecision(event, payload)
+    const decision = routingDecision(event, payload, { appSlug: env.APP_SLUG })
     if (!decision.run) return new Response(null, { status: 204, headers: { "x-opencode-skip": decision.reason ?? "" } })
 
     try {

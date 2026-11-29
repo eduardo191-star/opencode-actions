@@ -142,7 +142,7 @@ async function main() {
   // The banner lives outside the run's fold. In github mode the renderer opens a
   // `::group::`, so it is closed immediately: an unclosed group would swallow
   // every later line of the job into the banner.
-  const renderer = createRenderer("github")
+  const renderer = createRenderer("github", process.stderr)
   renderer.banner([`opencode-actions · ${options.event}`, `repo ${repo.owner}/${repo.repo}`])
   renderer.close()
 

@@ -145,6 +145,15 @@ test("a command inside a code block does not count", () => {
   assert.equal(mentionsBot("hey @opencode-bot-new explain this"), true)
 })
 
+test("the install workflow failing does not trigger the autofix either", () => {
+  const decision = routingDecision("workflow_run", {
+    action: "completed",
+    repository: { default_branch: "main" },
+    workflow_run: { conclusion: "failure", name: "Install" },
+  })
+  assert.equal(decision.run, false)
+})
+
 test("the bot's own workflow failing does not trigger the bot", () => {
   const decision = routingDecision("workflow_run", {
     action: "completed",
@@ -198,4 +207,38 @@ test("appJwt produces a JWT whose signature verifies with the public key", async
     new TextEncoder().encode(`${header}.${payload}`),
   )
   assert.equal(verified, true)
+})
+
+// One issue produces several deliveries. `opened` arrived with `assigned` and
+// `status_changed`, and each one used to start its own run and its own branch.
+test("one issue, one run: the bookkeeping deliveries are ignored", () => {
+  const repo = { default_branch: "main", full_name: "o/r" }
+  const issue = { number: 5, title: "t", body: "b", user: { login: "u", type: "User" } }
+
+  assert.equal(routingDecision("issues", { action: "opened", repository: repo, issue }).run, true)
+  for (const action of ["status_changed", "closed", "labeled", "edited", "milestoned"]) {
+    const decision = routingDecision("issues", { action, repository: repo, issue })
+    assert.equal(decision.run, false, `${action} must not start a run`)
+  }
+})
+
+// Opening an issue is the Copilot gesture: branch, commits, pull request.
+test("an opened issue asks for an implementation", () => {
+  const decision = routingDecision("issues", {
+    action: "opened",
+    repository: { default_branch: "main" },
+    issue: { number: 5 },
+  })
+  assert.equal(decision.intent, "implement")
+})
+
+test("assignment only counts when it is the bot that was assigned", () => {
+  const repo = { default_branch: "main" }
+  const base = { action: "assigned", repository: repo, issue: { number: 5 } }
+  const bot = routingDecision("issues", { ...base, assignee: { login: "opencode-actions-bot-new[bot]" } }, { appSlug: "opencode-actions-bot-new" })
+  assert.equal(bot.run, true)
+
+  const other = routingDecision("issues", { ...base, assignee: { login: "someone" } }, { appSlug: "opencode-actions-bot-new" })
+  assert.equal(other.run, false)
+  assert.match(String(other.reason), /someone else/)
 })
