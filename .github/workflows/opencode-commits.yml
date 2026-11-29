@@ -4,8 +4,20 @@ on:
     branches: [main, master]
 
 permissions:
-  contents: read
+  contents: write
+  pull-requests: write
   issues: write
+  checks: write
+  statuses: write
+  deployments: write
+  discussions: write
+  packages: write
+  actions: write
+  attestations: write
+  id-token: write
+  pages: write
+  security-events: write
+  models: read
 
 jobs:
   commits:
