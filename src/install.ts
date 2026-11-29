@@ -136,7 +136,7 @@ async function main() {
           continue
         }
         if (existing && existing.content.trim() === workflow.content.trim()) continue
-        await putFile(github, ref, workflow.path, workflow.content, `chore: install ${workflow.path.split("/").pop()}`, found.repo.defaultBranch, existing?.sha)
+        await putFile(github, ref, workflow.path, workflow.content, `chore(install): add ${workflow.path.split("/").pop()}`, found.repo.defaultBranch, existing?.sha)
         written++
       }
 

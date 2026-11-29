@@ -307,7 +307,10 @@ ${writePerms}
 
 jobs:
   commits:
-    if: github.event.deleted == false
+    if: |
+      github.event.deleted == false &&
+      !contains(github.event.head_commit.message, '[skip commits]') &&
+      !startsWith(github.event.head_commit.message, 'chore(install)')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

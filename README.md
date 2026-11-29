@@ -290,29 +290,59 @@ on:
 The workflow needs `OPENCODE_APP_ID` and `OPENCODE_APP_PRIVATE_KEY`, or
 `OPENCODE_INSTALL_TOKEN` as a fallback.
 
-### Instant installation, with no schedule
+### What triggers an install
 
-A clock is the wrong trigger: a repository created at 09:00 should not wait six
-hours. GitHub only lets an app react to `repository` creation through a
-**webhook**, and a webhook needs one public URL. `webhook/worker.js` is that URL,
-running on Cloudflare Workers (free tier, no dependencies, no build).
+There is no schedule. Every run is caused by GitHub saying something changed:
+
+| Event | When it happens |
+|---|---|
+| `installation` | the app was installed |
+| `installation_repositories` | a repository was granted to the installation |
+| `repository` | a repository was created, forked, made public, renamed or transferred |
+| `push` | a commit landed — repairs a repository where the bot was removed |
+
+`installation` and `installation_repositories` are lifecycle events: GitHub
+delivers them to every app and rejects them inside a manifest's
+`default_events`, so the manifest lists no events at all and still receives
+these.
+
+**Forks are installed like any other repository.** A fork gets pull requests and
+issues, so skipping it left the bot out of exactly where a contributor works.
+`--exclude-forks` opts out. Archived and disabled repositories are still skipped,
+because nothing happens in them.
+
+The only repository the installer skips by default is the configuration one,
+which is passed to `--exclude`.
+
+### The webhook worker
+
+`webhook/worker.js` runs on Cloudflare Workers: free tier, no dependencies, no
+build step. It verifies `X-Hub-Signature-256` before parsing a byte, then asks the
+`Install` workflow to run.
+
+Deployment is automatic. Pushing anything under `webhook/` triggers
+`.github/workflows/webhook.yml`, which tests the worker, deploys it, and checks
+that a signed ping is accepted and a forged one refused. It needs two repository
+secrets:
+
+| Secret | Purpose |
+|---|---|
+| `CLOUDFLARE_API_TOKEN` | Workers Scripts: Edit |
+| `CLOUDFLARE_ACCOUNT_ID` | the account id from the dashboard |
+
+The worker's own secrets are set once and survive redeploys:
 
 ```bash
-npm i -D wrangler
-npx wrangler deploy --config webhook/wrangler.toml
-npx wrangler secret put WEBHOOK_SECRET --config webhook/wrangler.toml   # any long random string
-npx wrangler secret put APP_PRIVATE_KEY --config webhook/wrangler.toml  # the app PEM
+npx wrangler secret put WEBHOOK_SECRET --config wrangler.toml
+npx wrangler secret put APP_PRIVATE_KEY --config wrangler.toml
 ```
 
-Then point the app at it, once:
+The app's webhook is configured from the manifest at creation, so there is
+nothing to paste. `scripts/wire-webhook.js` repairs a mismatch between the two:
+it writes the worker's secrets and `PATCH /app/hook/config` in one step, because
+a deploy that rewrites `WEBHOOK_SECRET` silently breaks every delivery.
 
-1. <https://github.com/settings/apps/opencode-actions-bot>
-2. **Webhook** → URL `https://opencode-actions-webhook.<account>.workers.dev`
-3. **Webhook secret** → the same string you stored above
-4. **Subscribe to events** → `Installation`, `Installation repositories`
-5. Save. GitHub sends a `ping`; a `204` with no body is the correct answer.
-
-What happens after a repository is created or granted:
+What happens after a repository is created or forked:
 
 ```
 GitHub ── webhook ──▶ Worker ── verify HMAC ──▶ repository_dispatch(install-requested)
