@@ -368,3 +368,24 @@ test("appCredentialsFromEnv needs both halves", () => {
   })
 })
 
+
+// The workflow `permissions:` block is a separate credential from the app token,
+// and an incomplete block shows up later as a 403 that looks like a bot bug. It
+// is asserted here so a template change cannot quietly drop a scope.
+test("every workflow grants the scopes the bot's features need", () => {
+  const files = workflowTemplates({ configRepo: "o/c" })
+  const required = ["pull-requests: write", "issues: write", "checks: write", "statuses: write", "discussions: write", "packages: write"]
+
+  for (const file of files) {
+    const block = file.content.split("permissions:")[1]?.split(/\n\n/)[0] ?? ""
+    for (const scope of required) {
+      assert.ok(block.includes(scope), `${file.path} is missing ${scope}`)
+    }
+    // A review must never be able to push, whatever the app is allowed to do.
+    if (file.path.includes("review")) {
+      assert.ok(block.includes("contents: read"), "review must stay read-only")
+    } else {
+      assert.ok(block.includes("contents: write"), `${file.path} needs to write`)
+    }
+  }
+})

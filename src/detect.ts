@@ -157,6 +157,33 @@ export async function detect(github: GitHub, ref: RepoRef): Promise<Detection> {
  * repository secrets is the app id and private key, never a token that would
  * expire within the hour.
  */
+/**
+ * The `permissions:` block written into every workflow.
+ *
+ * This caps `GITHUB_TOKEN`, a credential separate from the app's installation
+ * token. The app token does the writing; this block exists so that anything a
+ * step does with the default token — checkout, a CLI that reads Actions, a
+ * fallback path — has what it needs instead of failing with a 403 that looks
+ * like a bot bug.
+ *
+ * `contents` varies: a review must never be able to push, so its workflow is
+ * read-only on purpose. That is defence in depth behind the bot's own guard.
+ */
+export function workflowPermissions(options: { contents: "read" | "write" }): string {
+  return [
+    `  contents: ${options.contents}`,
+    "  pull-requests: write",
+    "  issues: write",
+    "  checks: write",
+    "  statuses: write",
+    "  deployments: write",
+    "  discussions: write",
+    "  packages: write",
+    "  actions: write",
+    "  security-events: read",
+  ].join("\n")
+}
+
 export const APP_CREDENTIAL_WITH = [
   `          app-id: \${{ secrets.OPENCODE_APP_ID }}`,
   `          app-private-key: \${{ secrets.OPENCODE_APP_PRIVATE_KEY }}`,
@@ -185,6 +212,9 @@ export function workflowTemplates(options: {
   const model = options.model ?? "free-pi/deepseek-v4.1-flash#max"
   const plugins = options.plugins ?? "@eduardo191labs/opencode-free-pi@latest"
 
+  const writePerms = workflowPermissions({ contents: "write" })
+  const readPerms = workflowPermissions({ contents: "read" })
+
   const common = `          config-repo: ${options.configRepo}
           config-ref: ${configRef}
           plugins: '${plugins}'`
@@ -203,9 +233,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
-  contents: read
-  pull-requests: write
-  issues: write
+${readPerms}
 
 ${watchdog}
 jobs:
@@ -235,9 +263,7 @@ on:
     types: [created]
 
 permissions:
-  contents: write
-  pull-requests: write
-  issues: write
+${writePerms}
 
 ${watchdog}
 jobs:
@@ -269,8 +295,7 @@ on:
     branches: [main, master]
 
 permissions:
-  contents: read
-  issues: write
+${writePerms}
 
 jobs:
   commits:
@@ -298,9 +323,7 @@ on:
     types: [created]
 
 permissions:
-  contents: write
-  pull-requests: write
-  issues: write
+${writePerms}
 
 ${watchdog}
 jobs:
@@ -335,9 +358,7 @@ on:
     types: [opened, reopened]
 
 permissions:
-  contents: write
-  pull-requests: write
-  issues: write
+${writePerms}
 
 jobs:
   triage:

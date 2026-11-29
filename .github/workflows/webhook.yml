@@ -52,16 +52,26 @@ jobs:
             exit 1
           fi
 
-      - name: Derive the webhook secret
+      - name: Resolve the webhook secret
         id: derive
         env:
+          # GitHub generates the secret when an app is created from a manifest
+          # with an active webhook, and create-app.js stores that value. Using
+          # it is the only way the app and the worker can agree: inventing a
+          # new secret here would make every signed request from GitHub fail.
+          CONFIGURED: ${{ secrets.OPENCODE_WEBHOOK_SECRET }}
           APP_PRIVATE_KEY: ${{ secrets.OPENCODE_APP_PRIVATE_KEY }}
         run: |
           set -euo pipefail
-          [ -n "$APP_PRIVATE_KEY" ] || { echo "::error::OPENCODE_APP_PRIVATE_KEY is not set"; exit 1; }
-          # Deterministic, so a redeploy never invalidates the app settings and
-          # the value does not have to be stored anywhere.
-          secret=$(printf '%s' "$APP_PRIVATE_KEY" | sha256sum | cut -d' ' -f1)
+          if [ -n "$CONFIGURED" ]; then
+            secret="$CONFIGURED"
+          else
+            # No manifest-generated secret: derive one and tell the operator to
+            # paste it into the app, since GitHub has no API for that field.
+            [ -n "$APP_PRIVATE_KEY" ] || { echo "::error::neither OPENCODE_WEBHOOK_SECRET nor OPENCODE_APP_PRIVATE_KEY is set"; exit 1; }
+            secret=$(printf '%s' "$APP_PRIVATE_KEY" | sha256sum | cut -d' ' -f1)
+            echo "manual=true" >> "$GITHUB_OUTPUT"
+          fi
           echo "::add-mask::$secret"
           echo "value=$secret" >> "$GITHUB_OUTPUT"
 
@@ -74,11 +84,11 @@ jobs:
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          workingDirectory: webhook
           # wrangler is fetched by the action itself, so the worker directory
           # stays free of a node_modules tree to cache or ignore.
           wranglerVersion: "4"
           # Config is explicit so the action never guesses the entry point.
+          # One config, at the root: the same file Cloudflare's own build uses.
           command: deploy --config wrangler.toml
           secrets: |
             WEBHOOK_SECRET
@@ -128,6 +138,7 @@ jobs:
         env:
           URL: ${{ steps.deploy.outputs.deployment-url }}
           SECRET: ${{ steps.derive.outputs.value }}
+          MANUAL: ${{ steps.derive.outputs.manual }}
         run: |
           {
             echo "### Webhook worker"
@@ -135,17 +146,22 @@ jobs:
             if [ -n "$URL" ]; then
               echo "| | |"
               echo "|---|---|"
-              echo "| URL | \`$URL\` |"
+              echo "| URL | `$URL` |"
               echo "| Status | deployed |"
               echo ""
-              echo "Paste these into <https://github.com/settings/apps/opencode-actions-bot> → **Webhook**:"
-              echo ""
-              echo "- **Webhook URL**: \`$URL\`"
-              echo "- **Webhook secret**: \`$SECRET\`"
-              echo "- **Subscribe to events**: \`Installation\`, \`Installation repositories\`"
-              echo ""
-              echo "This is the only manual step, and only the first time: GitHub has no API"
-              echo "for the webhook fields of an existing app."
+              if [ "$MANUAL" = "true" ]; then
+                echo "Paste these into <https://github.com/settings/apps/opencode-actions-bot> → **Webhook**:"
+                echo ""
+                echo "- **Webhook URL**: `$URL`"
+                echo "- **Webhook secret**: `$SECRET`"
+                echo "- **Subscribe to events**: `Installation`, `Installation repositories`"
+                echo ""
+                echo "GitHub has no API for those three fields. Creating the app from"
+                echo "`github-app-manifest.json` with `--webhook` avoids this step entirely."
+              else
+                echo "The app already knows this URL and shares the secret, so nothing needs"
+                echo "pasting. GitHub will start delivering as soon as it is installed."
+              fi
             else
               echo "### Webhook worker"
               echo ""

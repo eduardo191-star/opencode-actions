@@ -1,11 +1,11 @@
-# Cloudflare Workers Builds runs from the repository root, so this is the config
-# it finds. It points at the worker in `webhook/` rather than duplicating it.
+# Cloudflare Worker configuration — the single source for this deployment.
 #
-# Without this file `npx wrangler deploy` finds no `main`, assumes a static site
-# and fails with "Could not detect a directory containing static files".
+# Both paths use this file: Cloudflare Workers Builds runs `npx wrangler deploy`
+# from the repository root, and `.github/workflows/webhook.yml` points at it
+# explicitly. There is no second config to drift.
 #
-# The CI workflow deploys `webhook/wrangler.toml` directly, which is the same
-# worker; either path deploys the same script.
+# `main` is required. Without it wrangler assumes a static site and fails with
+# "Could not detect a directory containing static files".
 
 name = "opencode-actions-webhook"
 main = "webhook/worker.js"
@@ -19,10 +19,12 @@ TARGET_REPO = "eduardo191-star/opencode-actions"
 [observability]
 enabled = true
 
-# Two secrets must exist on the worker before it can accept anything:
+# Secrets the worker needs, set once and never committed:
 #
-#   npx wrangler secret put WEBHOOK_SECRET        # same literal as the app
-#   npx wrangler secret put APP_PRIVATE_KEY       # the app PEM
+#   WEBHOOK_SECRET   the value GitHub signs with; the app and worker must agree
+#   APP_PRIVATE_KEY  the app PEM, used to mint the installation token
 #
-# The Webhook workflow in .github/workflows/webhook.yml does both automatically,
-# deriving the secret from the app key so it is never stored a second time.
+# The Webhook workflow sets both. When the app is created from a manifest with
+# its webhook active, GitHub generates WEBHOOK_SECRET itself and create-app.js
+# stores it as OPENCODE_WEBHOOK_SECRET, so the workflow passes that value to the
+# worker instead of deriving a new one and invalidating the app.
