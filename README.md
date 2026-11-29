@@ -307,6 +307,52 @@ opencode-actions --mode capabilities # what the bot may do on GitHub
 | `/bot close` / `/bot reopen` | Change issue or PR state. |
 | `/bot help` | List commands. |
 
+## GitHub Marketplace
+
+The Marketplace checkbox has **no API**: GitHub only offers it in the release form,
+and the listing is a property of the first release of each major line. The `Marketplace`
+workflow therefore automates everything around it:
+
+1. verifies the public repository, the single root `action.yml`, the metadata rules and
+   the existence of the major tag;
+2. fetches the public listing page to decide whether the action is already listed;
+3. opens a tracking issue with the exact click-path when it is not.
+
+`scripts/check-marketplace.js` enforces the rules that only surface at publish time:
+
+| Rule | Check |
+|---|---|
+| `name` present, ≤ 65 characters, not reserved | ✓ |
+| `description` < 125 characters | ✓ |
+| `branding.icon` is a Feather icon name | ✓ |
+| `branding.color` ∈ 8 accepted values | ✓ |
+| public repository, one root metadata file | ✓ |
+| global name uniqueness | reported, cannot be checked offline |
+
+To list the action: open the release for the major tag → **Edit** → tick
+**Publish this Action to the GitHub Marketplace** → accept the Developer Agreement if
+prompted → choose a category → **Update release**. Later releases in that major line
+update the listing automatically.
+
+## Release process
+
+Nothing is built or published from a developer machine. A release is a tag:
+
+```bash
+git tag -a v0.1.2 -m "opencode-actions 0.1.2"
+git push origin v0.1.2
+```
+
+The `Release` workflow then:
+
+1. builds and runs the tests;
+2. fails if the committed JSON schema differs from the generated one;
+3. validates `action.yml` against the Marketplace rules;
+4. publishes to npm **only if the registry does not already have that version**;
+5. creates the GitHub Release with the tarball;
+6. force-moves the floating major tag (`v0`).
+
 ## License
+
 
 MIT
