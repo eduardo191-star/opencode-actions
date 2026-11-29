@@ -299,12 +299,24 @@ There is no schedule. Every run is caused by GitHub saying something changed:
 | `installation` | the app was installed |
 | `installation_repositories` | a repository was granted to the installation |
 | `repository` | a repository was created, forked, made public, renamed or transferred |
-| `push` | a commit landed — repairs a repository where the bot was removed |
+| `issues` | an issue was opened |
+| `issue_comment` | a command or `@mention` was posted |
+| `pull_request` | a pull request opened, synchronised or became ready |
+| `pull_request_review_comment` | a comment on a diff line |
+| `workflow_run` | a workflow finished, for the autofix |
 
 `installation` and `installation_repositories` are lifecycle events: GitHub
 delivers them to every app and rejects them inside a manifest's
-`default_events`, so the manifest lists no events at all and still receives
-these.
+`default_events`, so they are not listed and still arrive.
+
+**Everything else has to be subscribed.** A GitHub App receives exactly the
+events listed under *Subscribe to events*, with no exceptions — an app with an
+empty list only ever hears about installations, `check_suite` and pings. The API
+cannot change that list either: `PATCH /app` returns 404 for permissions and
+events, which is why the broker and the native workflow trigger both exist. Set
+them in the app's settings, *Permissions & events*:
+
+https://github.com/settings/apps/opencode-actions-bot-new/permissions
 
 **Forks are installed like any other repository.** A fork gets pull requests and
 issues, so skipping it left the bot out of exactly where a contributor works.
