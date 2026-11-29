@@ -7,7 +7,7 @@
 # `main` is required. Without it wrangler assumes a static site and fails with
 # "Could not detect a directory containing static files".
 
-name = "opencode-actions-webhook"
+name = "opencode-actions"
 main = "webhook/worker.js"
 compatibility_date = "2026-01-01"
 workers_dev = true
