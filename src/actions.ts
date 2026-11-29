@@ -1,5 +1,5 @@
 import { readFile, writeFile, rm } from "node:fs/promises"
-import { tmpdir } from "node:os"
+import { workRoot } from "./paths.js"
 import { join } from "node:path"
 import type { BotConfig } from "./config.js"
 import { bot, feature, permission } from "./config.js"
@@ -707,7 +707,13 @@ export async function handleComment(
   }
 
   // Everything else is an agent task: explain, fix, test, docs, triage, answer.
+  //
+  // Some of these write. `fix`, `test`, `docs` and `implement` say so in the help
+  // text, and the agent does the work — but the pass used to end at a comment,
+  // so the files it edited were left in the workspace and discarded with the
+  // job. The commit is the deliverable; the comment describes it.
   const issue = await github.getIssue(repo, input.issueNumber)
+  const writes = WRITING_COMMANDS.has(invocation.command)
   const mode: TaskMode = "commands"
   const compiled = compileConfig(config, { mode, workspace: ctx.workspace })
   const prompt = commandPrompt({
@@ -723,12 +729,77 @@ export async function handleComment(
 
   const result = await runWithPrompt(ctx, mode, prompt, compiled.content, overrides)
 
+  // Commit before commenting: the comment is the receipt for the work, and a
+  // receipt that arrives before the commit can describe a push that then fails.
+  const pushed = writes ? await commitCommandWork(ctx, input, invocation.command, result.text) : null
+  const body = pushed?.commit
+    ? `${result.text.trim()}\n\n---\n\nCommitted \`${pushed.commit}\` to \`${pushed.branch}\`.`
+    : result.text
 
   if (permission(config, "comment") === "allow") {
-    await github.comment(repo, input.issueNumber, commandReplyBody(config, result.text, { actor: input.actor, command: invocation.command }))
+    await github.comment(repo, input.issueNumber, commandReplyBody(config, body, { actor: input.actor, command: invocation.command }))
   }
   await react(github, repo, subjectFor({ number: input.issueNumber, isPull: input.kind === "pull_request", commentId: input.commentId }), REACTIONS.done)
-  return { replied: true }
+  return { replied: true, ...(pushed ?? {}) }
+}
+
+/** Commands whose job is to change the repository, not to describe it. */
+const WRITING_COMMANDS = new Set(["fix", "test", "docs"])
+
+/**
+ * Commit what a command produced and put it where it belongs.
+ *
+ * On a pull request the commit goes to the branch under review, which is what
+ * `fix` means there. On an issue there is no branch yet, so the work gets one —
+ * the same prefix and the same draft pull request the issue flow uses, rather
+ * than a commit on the default branch nobody asked for.
+ */
+async function commitCommandWork(
+  ctx: Context,
+  input: { issueNumber: number; kind: "issue" | "pull_request" },
+  command: string,
+  summary: string,
+): Promise<{ commit?: string; branch?: string; pr?: number } | null> {
+  const { github, repo, config } = ctx
+  if (permission(config, "push_pr_branch") !== "allow") return null
+
+  const current = await state(ctx.workspace)
+  // Generated artifacts are filtered exactly as a normal commit filters them: a
+  // `__pycache__` from running the tests is not a change.
+  const touched = current.changedFiles.filter((file) => !isGeneratedArtifact(file))
+  if (!touched.length) {
+    ctx.log(`${command} produced no file changes`)
+    return null
+  }
+
+  const message = `chore(${command}): ${summary.split("\n")[0]?.slice(0, 60) ?? command}`
+
+  if (input.kind === "pull_request") {
+    const pull = await github.getPull(repo, input.issueNumber)
+    const branch = pull.head.ref
+    assertBranchWrites(config, branch)
+    assertWorkflowWrites(config, current.changedFiles)
+    const commit = await commitAll(ctx.workspace, message, config)
+    if (!commit) return null
+    await push(ctx.workspace, branch, config)
+    return { commit: commit.sha.slice(0, 7), branch }
+  }
+
+  const issue = await github.getIssue(repo, input.issueNumber)
+  const prepared = await prepareWork(ctx, {
+    issueNumber: input.issueNumber,
+    title: issue.title,
+    body: issue.body ?? "",
+    requestId: input.issueNumber,
+  }).catch(() => null)
+  if (!prepared || "rejected" in prepared) return null
+
+  await git(ctx.workspace, ["checkout", "-B", prepared.branch]).catch(() => null)
+  assertWorkflowWrites(config, current.changedFiles)
+  const commit = await commitAll(ctx.workspace, message, config)
+  if (!commit) return null
+  await push(ctx.workspace, prepared.branch, config)
+  return { commit: commit.sha.slice(0, 7), branch: prepared.branch, pr: prepared.pr?.number }
 }
 
 function compiledFor(config: BotConfig, mode: TaskMode, workspace: string) {
@@ -848,7 +919,7 @@ async function runWithPrompt(
   content: Record<string, unknown>,
   overrides?: RequestOverrides,
 ) {
-  const resultPath = join(tmpdir(), `opencode-result-${Date.now()}.json`)
+  const resultPath = join(workRoot(), `opencode-result-${Date.now()}.json`)
   const env = { ...process.env, OPENCODE_RESULT_FILE: resultPath } as Record<string, string>
   const configured = typeof content.model === "string" ? content.model : undefined
   // A model named in the message wins over the configured one for this run only.

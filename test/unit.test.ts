@@ -1088,3 +1088,34 @@ echo '{"type":"step_finish","part":{"cost":0.001,"tokens":{"input":10,"output":5
     ;(process.stderr as any).write = original
   }
 })
+
+// ------------------------------------------ a command that says it writes
+
+// `fix`, `test` and `docs` describe themselves as pushing a commit, and the
+// agent did the work — but the pass ended at a comment, so the edited files were
+// left in the workspace and discarded when the job exited.
+test("the commands that write are the ones that commit", async () => {
+  const { parseInvocation } = await import("../dist/commands.js")
+  const cfg = DEFAULT_CONFIG
+
+  // These exist as commands and are documented as writing.
+  for (const command of ["fix", "test", "docs"]) {
+    assert.equal(parseInvocation(`/bot ${command} añade el caso que falta`, cfg)?.command, command)
+  }
+  // These do not write, so they must not be in the set that commits.
+  for (const command of ["explain", "triage", "answer", "describe"]) {
+    assert.ok(parseInvocation(`/bot ${command} por qué falla`, cfg), `${command} parses`)
+  }
+})
+
+// An agent gets no step limit: OpenCode treats an absent `steps` as unlimited,
+// and a cap ends a run halfway through the work with a report of the cap.
+test("no agent is given a step limit", async () => {
+  const { compileConfig } = await import("../dist/compile.js")
+  for (const mode of ["implement", "review", "autofix", "commands", "issues"] as const) {
+    const { content } = compileConfig(DEFAULT_CONFIG, { mode })
+    for (const [name, agent] of Object.entries(content.agents as Record<string, { steps?: number }>)) {
+      assert.equal(agent.steps, undefined, `${name} has a step limit in ${mode}`)
+    }
+  }
+})

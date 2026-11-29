@@ -3,6 +3,7 @@ import { mkdir, writeFile, readFile, appendFile } from "node:fs/promises"
 import { existsSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
+import { unattendedEnv, workRoot } from "./paths.js"
 
 export interface RunOptions {
   /** Prompt sent to the agent. */
@@ -281,11 +282,9 @@ export async function runOpencode(options: RunOptions): Promise<RunResult> {
   const started = Date.now()
   const env: Record<string, string> = { ...(process.env as Record<string, string>), ...(options.env ?? {}) }
 
-  // Keep the run quiet, reproducible and offline-unfriendly paths out of the way.
+  // Keep the run quiet, reproducible and unable to wait on a terminal.
+  Object.assign(env, unattendedEnv())
   env.OPENCODE_CONFIG_CONTENT = JSON.stringify(options.config ?? {})
-  env.OPENCODE_CLI_SILENT = env.OPENCODE_CLI_SILENT ?? "1"
-  env.GIT_TERMINAL_PROMPT = "0"
-  env.CI = env.CI ?? "true"
 
   const args = ["run", "--format", "json"]
   // `--thinking` is what makes the reasoning blocks appear in the stream at all;
@@ -524,7 +523,7 @@ export interface AgentArtifacts {
  * into structured review comments, issue replies and commit messages.
  */
 export async function prepareArtifacts(): Promise<AgentArtifacts> {
-  const dir = join(tmpdir(), `opencode-actions-${Date.now()}`)
+  const dir = join(workRoot(), `opencode-actions-${Date.now()}`)
   await mkdir(dir, { recursive: true })
   return {
     resultPath: join(dir, "result.json"),

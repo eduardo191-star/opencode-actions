@@ -80,7 +80,9 @@ export function compileConfig(
       // an agent that loses that prompt behaves worse, not better. The per-task
       // prompt stays in the user message, which carries the diff or the issue.
       instructions: existing.instructions ?? agentSystem(config, name),
-      steps: existing.steps ?? DEFAULT_STEPS[name],
+      // No `steps` limit. OpenCode treats an absent `steps` as unlimited, and a
+      // cap here is a run that stops halfway through the work and reports the
+      // maximum it was allowed rather than the task it was given.
       permissions: [
         ...(Array.isArray(existing.permissions) ? existing.permissions : []),
         ...buildPermissionRules(config, name.replace(/^opencode-/, "") as TaskMode),
@@ -229,32 +231,15 @@ const AGENT_DESCRIPTIONS: Record<string, string> = {
 }
 
 /**
- * How many model turns an agent may take.
- *
- * A review reads; ten turns is plenty and a runaway review is expensive. The
- * implementer needs more, because it edits, runs the project's checks and comes
- * back to fix what they say.
- */
-const DEFAULT_STEPS: Record<string, number> = {
-  "opencode-review": 24,
-  "opencode-issues": 16,
-  "opencode-autofix": 40,
-  "opencode-implement": 60,
-  "opencode-commands": 40,
-  "opencode-describe": 8,
-  "opencode-bot": 60,
-  "opencode-explore": 12,
-  "opencode-reviewer": 12,
-}
-
-/**
  * The agent a task runs as.
  *
  * `bot.task_agents` can name another one — `build`, or an agent the repository
  * defines itself — because a repository may want the full coding agent for
- * implementation. The tool permissions are still compiled from the task, so the
- * choice changes the prompt and the tool set's starting point, not the bot's
- * GitHub permissions.
+ * implementation. The tool permissions are still compiled from the task.
+ *
+ * No agent gets a `steps` limit. OpenCode treats an absent `steps` as unlimited,
+ * and a cap is a run that stops halfway through the work and reports the maximum
+ * it was allowed instead of the task it was given.
  */
 export function agentForMode(mode: TaskMode, config?: BotConfig): string {
   const chosen = config?.bot?.task_agents?.[mode]

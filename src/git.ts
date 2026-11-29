@@ -11,14 +11,51 @@ export interface GitResult {
   code: number
 }
 
-export async function git(cwd: string, args: string[]): Promise<GitResult> {
+/**
+ * Git, with the two guards a runner needs.
+ *
+ * A credential prompt is the worst failure mode here: the job has no terminal,
+ * so git waits for an answer that cannot arrive until the six-hour limit kills
+ * the workflow. `GIT_TERMINAL_PROMPT=0` turns that hang into an error message.
+ *
+ * A timeout is the second: a network operation can stall far past the point
+ * where retrying would help, and a run that is visibly failed is better than one
+ * that looks busy for hours.
+ */
+export async function git(
+  cwd: string,
+  args: string[],
+  options: { timeoutMs?: number } = {},
+): Promise<GitResult> {
   try {
-    const { stdout, stderr } = await exec("git", args, { cwd, maxBuffer: 64 * 1024 * 1024 })
+    const { stdout, stderr } = await exec("git", args, {
+      cwd,
+      maxBuffer: 64 * 1024 * 1024,
+      timeout: options.timeoutMs ?? GIT_TIMEOUT_MS,
+      env: {
+        ...process.env,
+        GIT_TERMINAL_PROMPT: "0",
+        // An editor or a pager would wait on stdin, which a runner never provides.
+        GIT_EDITOR: "true",
+        GIT_PAGER: "cat",
+        GIT_ASKPASS: "true",
+        // No background maintenance mid-run: it holds locks the next step wants.
+        GIT_OPTIONAL_LOCKS: "0",
+      },
+    })
     return { stdout, stderr, code: 0 }
   } catch (error: any) {
-    return { stdout: error.stdout ?? "", stderr: error.stderr ?? String(error), code: error.code ?? 1 }
+    const timedOut = error?.killed === true || error?.signal === "SIGTERM"
+    return {
+      stdout: error.stdout ?? "",
+      stderr: timedOut ? `git ${args[0]} timed out after ${options.timeoutMs ?? GIT_TIMEOUT_MS}ms` : (error.stderr ?? String(error)),
+      code: error.code ?? 1,
+    }
   }
 }
+
+/** Long enough for a full clone on a slow link, short enough to fail loudly. */
+const GIT_TIMEOUT_MS = 10 * 60 * 1000
 
 export interface GitState {
   branch: string
@@ -246,10 +283,18 @@ export async function push(cwd: string, branch: string, config: BotConfig, optio
   const url = `https://x-access-token:${token}@github.com/${repo}.git`
   const args = ["push", url, `HEAD:refs/heads/${branch}`]
   if (options.force) args.splice(1, 0, "--force-with-lease")
-  const result = await git(cwd, args)
+  const result = await git(cwd, args, { timeoutMs: 2 * 60 * 1000 })
   if (result.code !== 0) {
     // Never echo the URL, which contains the token.
-    throw new Error(`git push failed: ${sanitize(result.stderr, token)}`)
+    const detail = sanitize(result.stderr, token)
+    // A non-fast-forward is the one push failure with an instruction attached:
+    // someone else wrote to the branch between the checkout and this push.
+    if (/non-fast-forward|fetch first|rejected/i.test(detail)) {
+      throw new Error(
+        `git push rejected: ${branch} moved while this run was working. Re-run the command to pick up the new commits.\n${detail}`,
+      )
+    }
+    throw new Error(`git push failed: ${detail}`)
   }
   return true
 }
