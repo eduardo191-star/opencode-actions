@@ -84,7 +84,7 @@ export async function reviewPullRequest(ctx: Context, options: ReviewOptions) {
   ctx.log(`reviewing ${filtered.length}/${files.length} changed files`)
 
   const facts = repoFacts(await listRootFiles(ctx))
-  const compiled = compileConfig(config, { mode: "review" })
+  const compiled = compileConfig(config, { mode: "review", workspace: ctx.workspace })
   for (const warning of compiled.warnings) ctx.log(`config: ${warning}`)
 
   const prompt = reviewPrompt({
@@ -333,7 +333,7 @@ export async function handleIssue(
     else prepared = work
   }
 
-  const compiled = compileConfig(config, { mode: mode === "implement" ? "implement" : "issues" })
+  const compiled = compileConfig(config, { mode: mode === "implement" ? "implement" : "issues", workspace: ctx.workspace })
   const prompt = issuePrompt({
     config,
     repo: `${repo.owner}/${repo.repo}`,
@@ -469,7 +469,7 @@ export async function handleWorkflowFailure(ctx: Context, runId: number) {
     .then((file) => file?.content ?? null)
     .catch(() => null)
 
-  const compiled = compileConfig(config, { mode: "autofix" })
+  const compiled = compileConfig(config, { mode: "autofix", workspace: ctx.workspace })
   const prompt = autofixPrompt({
     config,
     repo: `${repo.owner}/${repo.repo}`,
@@ -626,7 +626,7 @@ export async function handleComment(
         { github, repo, config, workspace: ctx.workspace, log: ctx.log },
         { issueNumber: input.issueNumber, title: issue.title, body: `${issue.body ?? ""}\n\n## Follow-up\n\n${invocation.args.join(" ") || "Another pass: finish what the previous run left."}`, requestId: input.issueNumber },
         async (prompt) => {
-          const again = await runWithPrompt(ctx, "implement", prompt, compiledFor(config, "implement").content)
+          const again = await runWithPrompt(ctx, "implement", prompt, compiledFor(config, "implement", ctx.workspace).content)
           return { text: again.text, resultJson: again.resultJson }
         },
       )
@@ -654,7 +654,7 @@ export async function handleComment(
         requestId: issueNumber,
       },
       async (prompt) => {
-        const again = await runWithPrompt(ctx, "implement", prompt, compiledFor(config, "implement").content)
+        const again = await runWithPrompt(ctx, "implement", prompt, compiledFor(config, "implement", ctx.workspace).content)
         return { text: again.text, resultJson: again.resultJson }
       },
     )
@@ -709,7 +709,7 @@ export async function handleComment(
   // Everything else is an agent task: explain, fix, test, docs, triage, answer.
   const issue = await github.getIssue(repo, input.issueNumber)
   const mode: TaskMode = "commands"
-  const compiled = compileConfig(config, { mode })
+  const compiled = compileConfig(config, { mode, workspace: ctx.workspace })
   const prompt = commandPrompt({
     config,
     command: invocation.command,
@@ -731,8 +731,8 @@ export async function handleComment(
   return { replied: true }
 }
 
-function compiledFor(config: BotConfig, mode: TaskMode) {
-  return compileConfig(config, { mode })
+function compiledFor(config: BotConfig, mode: TaskMode, workspace: string) {
+  return compileConfig(config, { mode, workspace })
 }
 
 function parseCommandBody(config: BotConfig, body: string) {
@@ -800,7 +800,7 @@ export async function resolveConflicts(ctx: Context, number: number) {
     const files = conflicts.stdout.split("\n").filter(Boolean)
     if (!files.length) return { resolved: false, reason: sanitize(merge.stderr, process.env.GITHUB_TOKEN ?? "").slice(0, 400) }
 
-    const compiled = compileConfig(config, { mode: "commands" })
+    const compiled = compileConfig(config, { mode: "commands", workspace: ctx.workspace })
     const result = await runWithPrompt(
       ctx,
       "commands",
@@ -824,7 +824,7 @@ export async function resolveConflicts(ctx: Context, number: number) {
 export async function describePull(ctx: Context, number: number, overrides?: RequestOverrides) {
   const { github, repo, config } = ctx
   const pull = await github.getPull(repo, number)
-  const compiled = compileConfig(config, { mode: "describe" })
+  const compiled = compileConfig(config, { mode: "describe", workspace: ctx.workspace })
   const result = await runWithPrompt(ctx, "describe", describePrompt({
     config,
     repo: `${repo.owner}/${repo.repo}`,
@@ -909,7 +909,7 @@ export async function implementOnBranch(
   const branch = pull.head.ref
   assertBranchWrites(config, branch)
 
-  const compiled = compileConfig(config, { mode: "implement" })
+  const compiled = compileConfig(config, { mode: "implement", workspace: ctx.workspace })
   const prompt = issuePrompt({
     config,
     repo: `${repo.owner}/${repo.repo}`,
@@ -1060,7 +1060,7 @@ export async function handleReviewComment(ctx: Context, payload: any) {
     inReplyToId: comment.in_reply_to_id,
   }).catch(() => "")
 
-  const compiled = compileConfig(config, { mode: fix ? "commands" : "review" })
+  const compiled = compileConfig(config, { mode: fix ? "commands" : "review", workspace: ctx.workspace })
   const prompt = reviewThreadPrompt({
     github,
     repo,
@@ -1127,7 +1127,7 @@ export async function reviewPush(ctx: Context, payload: any) {
   if (!comparison?.files?.length) return { skipped: true, reason: "no changed files" }
 
   const files = comparison.files.slice(0, 100)
-  const compiled = compileConfig(config, { mode: "review" })
+  const compiled = compileConfig(config, { mode: "review", workspace: ctx.workspace })
   const prompt = reviewPrompt({
     config,
     repo: `${repo.owner}/${repo.repo}`,

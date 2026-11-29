@@ -130,9 +130,10 @@ test("compileConfig produces a config OpenCode can load", () => {
   const { content, agent } = compileConfig(config, { mode: "review" })
   assert.equal(content.shell, "/bin/bash")
   assert.equal((content.compaction as any).auto, true)
-  // The agent follows the task, so a review cannot run as the implementer.
+  // The task still chooses the agent it runs as, so a review cannot run as the
+  // implementer — but the configuration's default is the shipped coding agent.
   assert.equal(agent, "opencode-review")
-  assert.equal(content.default_agent, "opencode-review")
+  assert.equal(content.default_agent, "build")
   // CI invariants: no interactive update or share prompts.
   assert.equal(content.update, "disable")
   assert.equal(content.share, "disabled")
@@ -895,4 +896,64 @@ test("a push to a draft is reviewed", async () => {
   assert.equal(routingDecision("pull_request", { ...payload, action: "opened" }, {}).run, false)
   assert.equal(routingDecision("pull_request", { ...payload, action: "synchronize" }, {}).run, true)
   assert.equal(routingDecision("pull_request", { ...payload, action: "ready_for_review" }, {}).run, true)
+})
+
+// ------------------------------------------------------------------- the MCP
+
+// The MCP servers were configured with guesses: `filesystem` was launched
+// without a directory, which the shipped server rejects outright, and the memory
+// server was left to write its graph inside node_modules.
+test("the default MCP servers are launched the way the packages expect", async () => {
+  const { defaultMcpServers } = await import("../dist/mcp.js")
+  const servers = defaultMcpServers("/work/repo", { readOnlyFilesystem: true })
+
+  const filesystem = servers.filesystem.command
+  assert.ok(filesystem.includes("/work/repo"), "filesystem needs a directory argument")
+  assert.ok(filesystem.includes("--read-only"), "a read-only task must not get a writable server")
+  assert.ok(filesystem.includes("@modelcontextprotocol/server-filesystem@2.4.1"))
+
+  // The memory graph goes outside the package directory, where a cache clear
+  // cannot delete it.
+  const path = String(servers.memory.environment?.MEMORY_FILE_PATH)
+  assert.ok(path.startsWith("/work/repo/.opencode/"), path)
+  assert.ok(!path.includes("node_modules"))
+
+  // Thinking takes no arguments at all.
+  assert.equal(servers.thinking.command.at(-1), "@modelcontextprotocol/server-sequential-thinking@2.2.0")
+})
+
+// An MCP tool is `<server>_<tool>`, and the write tools are named that way, not
+// `write` — so they are only gated if the rule pattern says so.
+test("every MCP server's tools are reachable from the ruleset", async () => {
+  const { compileConfig } = await import("../dist/compile.js")
+  const compiled = compileConfig(DEFAULT_CONFIG, { mode: "implement", workspace: "/w" })
+  const rules = (compiled.content as any).agents.build.permissions as { action: string; effect: string }[]
+
+  // Last match wins, and the rules use patterns (`filesystem_*`), so this has to
+  // resolve the pattern rather than compare the string.
+  const allows = (action: string) => {
+    const matched = rules.filter((rule) => {
+      const pattern = rule.action.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")
+      return new RegExp(`^${pattern}$`).test(action)
+    })
+    return matched.at(-1)?.effect === "allow"
+  }
+
+  assert.ok(allows("filesystem_read_multiple_files"))
+  assert.ok(allows("thinking_sequentialthinking"))
+  assert.ok(allows("memory_create_entities"))
+  assert.ok(allows("github_create_pull_request"))
+  assert.ok(allows("execute"), "Code Mode is how MCP tools are reached by default")
+
+  // The catch-all still refuses anything nobody named.
+  assert.equal(rules.find((rule) => rule.action === "*")?.effect, "deny")
+})
+
+// The configuration default is the agent the runtime ships, not whichever task
+// compiled the file.
+test("the default agent is build", async () => {
+  const { compileConfig } = await import("../dist/compile.js")
+  for (const mode of ["review", "implement", "issues"] as const) {
+    assert.equal((compileConfig(DEFAULT_CONFIG, { mode }).content as any).default_agent, "build")
+  }
 })

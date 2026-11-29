@@ -212,6 +212,15 @@ export interface BotLayer {
   /** Run this command list in a scratch branch before pushing anything. */
   pre_commit_checks?: string[]
   /**
+   * Extra standing instructions appended to every agent's system prompt.
+   *
+   * The generated prompt already says the agent is a senior engineer with a
+   * shell. This is where a repository adds its own rules — "this firmware tree is
+   * ARMv8, use aarch64-linux-gnu-objdump" — without disabling what the bot
+   * already knows about itself.
+   */
+  system_prompt?: string
+  /**
    * Run a task as a different agent than the generated one.
    *
    * The generated agents are the built-in `build` agent with a narrower tool set.

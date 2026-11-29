@@ -93,7 +93,7 @@ async function main() {
   }
 
   if (options.mode === "config") {
-    const compiled = compileConfig(config, { mode: "review" })
+    const compiled = compileConfig(config, { mode: "review", workspace })
     process.stdout.write(
       JSON.stringify(
         { config, compiled: compiled.content, sources, warnings: compiled.warnings },
@@ -149,7 +149,7 @@ async function main() {
   renderer.close()
 
   if (options.dryRun) {
-    const compiled = compileConfig(config, { mode: "review" })
+    const compiled = compileConfig(config, { mode: "review", workspace })
     log("dry run: not contacting GitHub or running the agent")
     process.stdout.write(JSON.stringify({ event: options.event, action: payload.action, compiled: compiled.content }, null, 2))
     return

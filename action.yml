@@ -179,6 +179,15 @@ runs:
           console.log("installed", pkg.name, pkg.version);
         '
 
+    - name: Prepare MCP state directories
+      shell: bash
+      run: |
+        set -euo pipefail
+        # The memory server writes a JSONL graph to an absolute path and does not
+        # create the parent. Without this it either fails or falls back into
+        # node_modules, where an npx cache clear deletes the graph.
+        mkdir -p "${GITHUB_WORKSPACE}/.opencode"
+
     - name: Install and register plugins
       if: inputs.plugins != ''
       shell: bash
