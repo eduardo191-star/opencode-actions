@@ -399,7 +399,12 @@ export async function handleComment(
   const actor: ActorContext = { login: input.actor, permission: input.permission, teams: input.teams }
   const allowed = canRun(config, invocation, actor)
   if (!allowed.ok) {
+    // Silence is worse than a refusal: a command that is ignored looks like the
+    // bot is down, and the author retries it.
     ctx.log(`command rejected: ${allowed.reason}`)
+    if (permission(config, "comment") === "allow") {
+      await github.comment(repo, input.issueNumber, commandReplyBody(config, `I cannot run \`/${invocation.command}\`: ${allowed.reason}`, { actor: input.actor, command: invocation.command }))
+    }
     return { rejected: allowed.reason }
   }
 
@@ -452,7 +457,16 @@ export async function handleComment(
 
     const pull = await github.getPull(repo, input.issueNumber)
     const issueNumber = issueFromText(`${pull.head.ref}\n${pull.body ?? ""}`)
-    if (!issueNumber) return { skipped: true, reason: "this pull request has no issue to continue" }
+    if (!issueNumber) {
+      // Say so. A silent skip is indistinguishable from a crashed run, and this
+      // is the one case an author cannot diagnose from the pull request.
+      const reason =
+        "this pull request is not linked to an issue, so there is no work branch to continue. Name the issue in the description (`Refs #12`) or use `/bot fix` with a description of the change."
+      if (permission(config, "comment") === "allow") {
+        await github.comment(repo, input.issueNumber, commandReplyBody(config, reason, { actor: input.actor, command: invocation.command }))
+      }
+      return { skipped: true, reason }
+    }
     const issue = await github.getIssue(repo, issueNumber)
     return implementIssue(
       { github, repo, config, workspace: ctx.workspace, log: ctx.log },
