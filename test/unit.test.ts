@@ -16,7 +16,7 @@ import { detectStack, workflowTemplates } from "../dist/detect.js"
 import { reviewThreadPrompt, wantsFix } from "../dist/review-thread.js"
 import { botMentioned } from "../dist/actions.js"
 import { appJwt, appCredentialsFromEnv } from "../dist/app-auth.js"
-import { workBranch, issueFromText } from "../dist/implement.js"
+import { workBranch, issueFromText, prepareWork } from "../dist/implement.js"
 import { REACTIONS } from "../dist/signals.js"
 
 // A configuration file is user input: a parse bug silently changes bot behaviour,
@@ -616,4 +616,109 @@ test("an override resolves against the configured model", () => {
   assert.equal(resolveModel(configured, parseOverrides("/bot review --reasoning low")), "free-pi/deepseek-v4.1-flash#low")
   assert.equal(resolveModel(configured, parseOverrides("/bot review @x/y")), "x/y#max")
   assert.equal(resolveModel(configured, parseOverrides("/bot review")), configured)
+})
+
+// ------------------------------------------------------------------ base branch
+
+// The bot assumed `main`. A repository whose default is `master` failed with a
+// 404 on a ref that was never going to exist, before doing anything.
+test("the base branch comes from the repository, not from an assumption", async () => {
+  const { resolveBase } = await import("../dist/implement.js")
+  const github = {
+    getRepository: async () => ({ default_branch: "master", name: "r" }),
+  } as any
+
+  assert.equal(await resolveBase(github, { owner: "o", repo: "r" }, DEFAULT_CONFIG), "master")
+
+  // An explicit setting wins: a repository may want every branch cut from develop.
+  const configured = mergeConfig(DEFAULT_CONFIG, { bot: { base_branch: "develop" } })
+  assert.equal(await resolveBase(github, { owner: "o", repo: "r" }, configured), "develop")
+})
+
+test("a ref that cannot be read is not a crash on the work branch path", async () => {
+  const { resolveBase } = await import("../dist/implement.js")
+  const broken = { getRepository: async () => { throw new Error("404") } } as any
+  // Falling back keeps the run alive; the failure surfaces at the push, with a
+  // message about the branch rather than about a lookup.
+  assert.equal(await resolveBase(broken, { owner: "o", repo: "r" }, DEFAULT_CONFIG), "main")
+})
+
+// A Spanish title produced an almost empty slug because stripping non-ASCII
+// removed the accents into nothing.
+test("an accented title still yields a readable branch", () => {
+  assert.equal(workBranch(DEFAULT_CONFIG, 3, "Documentación del firmware"), "opencode/issue-3-documentacion-del-firmware")
+  assert.equal(workBranch(DEFAULT_CONFIG, 7, "Análisis"), "opencode/issue-7-analisis")
+})
+
+
+// --------------------------------------------------------- work before the run
+
+// The branch and the draft pull request used to be created after the agent's
+// first pass. A nineteen-minute run that failed at the last step left an issue
+// with no branch and no pull request at all.
+test("the branch and the draft pull request exist before the agent runs", async () => {
+  const calls: string[] = []
+  let created = false
+  const github = {
+    getRepository: async () => ({ default_branch: "master", name: "r" }),
+    getRef: async (_ref: unknown, branch: string) => {
+      calls.push(`getRef ${branch}`)
+      // The work branch does not exist until `createRef` made it, which is what
+      // makes the second read in the trace meaningful.
+      if (branch === "master") return { object: { sha: "abc" } }
+      return created ? { object: { sha: "abc" } } : null
+    },
+    createRef: async (_ref: unknown, branch: string, sha: string) => {
+      calls.push(`createRef ${branch} ${sha}`)
+      created = true
+      return {}
+    },
+    paginate: async () => [],
+    createPull: async (_ref: unknown, pull: any) => {
+      calls.push(`createPull ${pull.head} draft=${pull.draft}`)
+      return { number: 9, html_url: "u" }
+    },
+  } as any
+
+  const prepared = await prepareWork(
+    { github, repo: { owner: "o", repo: "r" }, config: DEFAULT_CONFIG },
+    { issueNumber: 4, title: "Informe", body: "" },
+  )
+
+  assert.ok(!("rejected" in prepared))
+  if (!("rejected" in prepared)) {
+    assert.equal(prepared.base, "master")
+    assert.equal(prepared.branch, "opencode/issue-4-informe")
+    assert.equal(prepared.pr?.number, 9)
+  }
+  assert.deepEqual(calls, [
+    "getRef opencode/issue-4-informe",
+    "getRef master",
+    "createRef opencode/issue-4-informe abc",
+    "getRef opencode/issue-4-informe",
+    "createPull opencode/issue-4-informe draft=true",
+  ])
+})
+
+// A pull request already open for the branch is the state the flow wants, not a
+// second one to open on every run.
+test("preparing twice does not open a second pull request", async () => {
+  let opened = 0
+  const github = {
+    getRepository: async () => ({ default_branch: "main" }),
+    getRef: async () => ({ object: { sha: "abc" } }),
+    createRef: async () => ({}),
+    paginate: async () => [{ number: 12, html_url: "u" }],
+    createPull: async () => {
+      opened += 1
+      return { number: 13, html_url: "u" }
+    },
+  } as any
+
+  const prepared = await prepareWork(
+    { github, repo: { owner: "o", repo: "r" }, config: DEFAULT_CONFIG },
+    { issueNumber: 7, title: "t", body: "" },
+  )
+  assert.equal(opened, 0)
+  assert.ok(!("rejected" in prepared) && prepared.pr?.number === 12)
 })

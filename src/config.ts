@@ -291,7 +291,10 @@ export const DEFAULT_CONFIG: BotConfig = {
   bot: {
     name: "opencode",
     emoji: "🤖",
-    base_branch: "main",
+    // Deliberately absent: the base is the repository's own default branch, read
+    // from GitHub. Defaulting to "main" here made every repository whose default
+    // is "master" fail with a 404 on a ref that does not exist.
+    // base_branch: "main",
     write: true,
     ci_on_bot_commits: false,
     protected_branches: ["main", "master", "release/*"],

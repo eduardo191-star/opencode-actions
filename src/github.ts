@@ -210,6 +210,11 @@ export class GitHub {
 
   // ----------------------------------------------------------------- branches
 
+  /** The repository's own default branch, whatever it is called. */
+  getRepository(ref: RepoRef) {
+    return this.get<{ default_branch: string; name: string }>(`/repos/${ref.owner}/${ref.repo}`)
+  }
+
   getRef(ref: RepoRef, branch: string) {
     return this.get<{ object: { sha: string } }>(`/repos/${ref.owner}/${ref.repo}/git/ref/heads/${branch}`)
   }

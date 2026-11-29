@@ -371,6 +371,9 @@ export function trimPayload(event, payload) {
       default_branch: payload.repository.default_branch,
       owner: payload.repository.owner && { login: payload.repository.owner.login },
     },
+    // The assignee is what makes an `issues: assigned` delivery a request. It is
+    // read by the worker's routing and re-checked by the CLI, so it has to travel.
+    assignee: payload.assignee && { login: payload.assignee.login, type: payload.assignee.type },
     issue: payload.issue && {
       number: payload.issue.number,
       title: payload.issue.title,

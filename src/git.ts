@@ -190,6 +190,11 @@ export async function commitAll(cwd: string, message: string, config: BotConfig)
     ":!**/*.dylib",
     ":!**/*.dll",
   ])
+  // Nothing staged after the pathspecs (the only changes were artifacts) is not
+  // a failed commit: it is a pass with nothing worth keeping, and it is reported
+  // as such instead of as a crash.
+  const staged = await git(cwd, ["diff", "--cached", "--name-only"])
+  if (!staged.stdout.trim()) return null
   const result = await git(cwd, ["commit", "-m", full])
   if (result.code !== 0) throw new Error(`git commit failed: ${result.stderr}`)
   const sha = await git(cwd, ["rev-parse", "HEAD"])

@@ -35,6 +35,10 @@ export interface WorkBranch {
 export function workBranch(config: BotConfig, issueNumber: number, title: string): string {
   const prefix = botLayer(config).work_branch_prefix ?? "opencode/"
   const slug = title
+    .normalize("NFD")
+    // Accents come off before the rest is discarded, so "Documentación" keeps
+    // "documentacion" instead of losing the letters entirely.
+    .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
@@ -69,6 +73,12 @@ export interface ImplementOptions {
   requestId?: number
   /** Extra instruction from the command that asked for this pass. */
   followUp?: string
+  /** The branch and pull request, when they already exist (see `prepareWork`). */
+  prepared?: PreparedWork
+  /** What people already said on the issue. */
+  discussion?: string
+  /** The repository tree, so the agent does not start by listing it. */
+  facts?: string
 }
 
 /**
@@ -79,6 +89,42 @@ export interface ImplementOptions {
  * branches. The existing branch is checked out by name on the base and the agent
  * works on top of it.
  */
+export interface PreparedWork {
+  base: string
+  branch: string
+  /** The open pull request for the branch, when one exists or could be opened. */
+  pr: { number: number; url: string } | null
+}
+
+/**
+ * Create the work branch and the draft pull request, before any agent runs.
+ *
+ * Copilot's flow is visible from the issue: a work branch, a draft pull
+ * request, then commits landing on it. Doing it in the other order means the
+ * issue sits untouched for the length of a run with nothing to point at — and a
+ * run that fails or is cut short leaves no trace of what it was doing.
+ */
+export async function prepareWork(
+  ctx: { github: GitHub; repo: RepoRef; config: BotConfig },
+  options: ImplementOptions,
+): Promise<PreparedWork | { rejected: string }> {
+  const { github, repo, config } = ctx
+  const base = await resolveBase(github, repo, config)
+  const branch = workBranch(config, options.issueNumber, options.title)
+
+  if (permission(config, "manage_branches") !== "allow") {
+    return { rejected: "manage_branches is not allowed" }
+  }
+  assertBranchWrites(config, branch)
+
+  let pr = await findPullForBranch(github, repo, branch)
+  if (!pr) {
+    await ensureBranchExists(github, repo, branch, base)
+    pr = await openWorkPull(github, repo, branch, base, options)
+  }
+  return { base, branch, pr }
+}
+
 export async function implementIssue(ctx: {
   github: GitHub
   repo: RepoRef
@@ -87,26 +133,19 @@ export async function implementIssue(ctx: {
   log: (message: string) => void
 }, options: ImplementOptions, run: (prompt: string) => Promise<{ text: string; resultJson: any; model?: string; cost?: number }>) {
   const { github, repo, config } = ctx
-  const base = botLayer(config).base_branch ?? "main"
-  const branch = workBranch(config, options.issueNumber, options.title)
+  const work = options.prepared ?? (await prepareWork(ctx, options))
+  if ("rejected" in work) return work
+  const { base, branch } = work
+  let existing = work.pr
+  if (existing) ctx.log(`working on ${branch} via PR #${existing.number}`)
+  else ctx.log(`working on ${branch}; no pull request could be opened`)
 
-  if (permission(config, "manage_branches") !== "allow") {
-    return { rejected: "manage_branches is not allowed" }
-  }
-  assertBranchWrites(config, branch)
-
-  let existing = await findPullForBranch(github, repo, branch)
-
-  // The branch and the pull request exist before the agent writes anything.
-  //
-  // Copilot's flow is visible from the issue: a work branch, a draft pull
-  // request, then commits landing on it. Doing it in the other order means the
-  // issue sits untouched for the length of a run with nothing to point at, and
-  // a run that fails leaves no trace of what it was doing.
-  if (!existing) {
-    existing = await openWorkPull(github, repo, branch, base, options)
-    if (existing) ctx.log(`draft PR #${existing.number} opened for #${options.issueNumber}`)
-  }
+  // Work on the branch the pull request points at, not on the default branch the
+  // runner checked out. Without this the agent edits a tree that is one commit
+  // behind the branch it is about to push to, and the first commit appears to
+  // undo whatever landed there between the two runs.
+  await git(ctx.workspace, ["fetch", "origin", branch, "--depth", "1"]).catch(() => null)
+  await git(ctx.workspace, ["checkout", "-B", branch, "FETCH_HEAD"]).catch(() => null)
 
   const prompt = implementPrompt(options, branch, base, existing ? existing.number : null)
   const result = await run(prompt)
@@ -157,6 +196,21 @@ export async function implementIssue(ctx: {
       .catch(() => {})
   }
   return { branch, pr: pull.number, model: result.model, cost: result.cost }
+}
+
+/**
+ * The branch work starts from.
+ *
+ * `bot.base_branch` is a preference, not a fact: an explicit value wins, because
+ * a repository may want every bot branch cut from `develop`. Without one, the
+ * answer comes from GitHub — assuming `main` broke on every repository whose
+ * default is `master`, with a 404 on a ref that was never going to exist.
+ */
+export async function resolveBase(github: GitHub, repo: RepoRef, config: BotConfig): Promise<string> {
+  const configured = botLayer(config).base_branch
+  if (configured) return configured
+  const repository = await github.getRepository(repo).catch(() => null)
+  return repository?.default_branch ?? "main"
 }
 
 /**
@@ -249,8 +303,10 @@ async function ensureBranch(
     })
     await git(workspace, ["checkout", "-B", branch]).catch(() => null)
   } else {
-    const head = await github.getRef(repo, base)
-    await github.createRef(repo, branch, head.object.sha).catch(() => null)
+    // A base that cannot be read is reported at the push, where the message is
+    // about the branch. Throwing here loses the commit that was already made.
+    const head = await github.getRef(repo, base).catch(() => null)
+    if (head) await github.createRef(repo, branch, head.object.sha).catch(() => null)
     await git(workspace, ["checkout", "-B", branch]).catch(() => null)
   }
 
@@ -298,6 +354,7 @@ ${options.followUp ? `## This pass was asked for\n\n${options.followUp}` : ""}
 **${options.title}**
 
 ${options.body.slice(0, 8000)}
+${options.discussion ? `\n### Discussion\n\n${options.discussion.slice(0, 4000)}\n` : ""}${options.facts ? `\n### Repository\n\n${options.facts}\n` : ""}
 
 ## What to do
 

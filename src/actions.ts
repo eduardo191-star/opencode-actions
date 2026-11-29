@@ -28,7 +28,7 @@ import {
 } from "./format.js"
 import { assertBranchWrites, assertWorkflowWrites, commitAll, git, isGeneratedArtifact, push, sanitize, state } from "./git.js"
 import { helpText, canRun, parseInvocation, type ActorContext } from "./commands.js"
-import { findPullForBranch, implementIssue, issueFromText, workBranch } from "./implement.js"
+import { findPullForBranch, implementIssue, issueFromText, prepareWork, workBranch, type PreparedWork } from "./implement.js"
 import { closeLinkedIssues, commentMerge, mergeWithReason, react, REACTIONS, subjectFor } from "./signals.js"
 import { reviewThreadPrompt, replyToReviewThread, threadContext, wantsFix } from "./review-thread.js"
 import { parseOverrides, resolveModel, type RequestOverrides } from "./overrides.js"
@@ -311,6 +311,26 @@ export async function handleIssue(
     .map((comment) => `**@${comment.user.login}:** ${comment.body}`)
     .join("\n\n")
 
+  const facts = repoFacts(await listRootFiles(ctx))
+
+  // A change gets its branch and its draft pull request first, so the issue
+  // shows where the work is from the first minute. Preparation is two API calls
+  // and cannot be undone by the agent, which is why it is safe in front of a run
+  // that may take twenty minutes and fail.
+  let prepared: PreparedWork | undefined
+  let preparedError: string | null = null
+  if (mode === "implement") {
+    const work = await prepareWork(ctx, {
+      issueNumber: number,
+      title: issue.title,
+      body: issue.body ?? "",
+      requestId: number,
+      followUp: options.followUp,
+    }).catch((error: any) => ({ rejected: String(error?.message ?? error) }))
+    if ("rejected" in work) preparedError = work.rejected
+    else prepared = work
+  }
+
   const compiled = compileConfig(config, { mode: mode === "implement" ? "implement" : "issues" })
   const prompt = issuePrompt({
     config,
@@ -320,23 +340,76 @@ export async function handleIssue(
     body: options.followUp ? `${issue.body ?? ""}\n\n## Requested change\n\n${options.followUp}` : (issue.body ?? ""),
     labels: issue.labels.map((label) => label.name),
     comments: discussion,
-    facts: repoFacts(await listRootFiles(ctx)),
+    facts: prepared ? `${facts}\nWorking branch: \`${prepared.branch}\` (base \`${prepared.base}\`).` : facts,
     mode,
   })
 
   const result = await runWithPrompt(ctx, mode === "implement" ? "implement" : "issues", prompt, compiled.content, options.overrides)
   const parsed = result.resultJson as any
 
-  if (mode === "implement" && parsed?.fixable !== false) {
-    const done = await implementIssue(
-      { github, repo, config, workspace: ctx.workspace, log: ctx.log },
-      { issueNumber: number, title: issue.title, body: issue.body ?? "", requestId: number, followUp: options.followUp },
-      async (implementPrompt) => {
-        const again = await runWithPrompt(ctx, "implement", implementPrompt, compiled.content, options.overrides)
-        return { text: again.text, resultJson: again.resultJson, model: compiled.model, cost: again.cost }
-      },
-    )
-    if (done.pr) return { implemented: true, ...done }
+  if (mode === "implement" && prepared && parsed?.fixable !== false) {
+    let done: Awaited<ReturnType<typeof implementIssue>>
+    try {
+      done = await implementIssue(
+        { github, repo, config, workspace: ctx.workspace, log: ctx.log },
+        {
+          issueNumber: number,
+          title: issue.title,
+          body: issue.body ?? "",
+          requestId: number,
+          followUp: options.followUp,
+          prepared,
+          discussion,
+          facts: prepared ? `${facts}\nBase branch: \`${prepared.base}\`.` : facts,
+        },
+        async (implementPrompt) => {
+          const again = await runWithPrompt(ctx, "implement", implementPrompt, compiled.content, options.overrides)
+          return { text: again.text, resultJson: again.resultJson, model: compiled.model, cost: again.cost }
+        },
+      )
+    } catch (error: any) {
+      // The branch and the pull request already exist, so the failure has a
+      // place to be reported. Reporting it here, instead of letting the job die
+      // with a stack trace in a log nobody opens, is the difference between a
+      // bot that is broken and one that is visibly broken.
+      await react(github, repo, subjectFor({ number, isPull: false }), REACTIONS.failed)
+      if (permission(config, "comment") === "allow") {
+        const target = prepared.pr?.number ?? number
+        const where = prepared.pr ? "the pull request" : "the issue"
+        await github
+          .comment(repo, target, commandReplyBody(config, `This pass failed on ${where}: ${String(error?.message ?? error).slice(0, 500)}`, { actor: "opencode", command: "implement" }))
+          .catch(() => {})
+      }
+      throw error
+    }
+    if (!("rejected" in done) && done.pr) {
+      await react(github, repo, subjectFor({ number, isPull: false }), REACTIONS.done)
+      return { implemented: true, ...done }
+    }
+  }
+
+  // The branch exists but the agent produced nothing to commit: say so on the
+  // issue, pointing at the pull request instead of a triage summary that reads
+  // like the request was never picked up.
+  if (mode === "implement" && prepared && parsed?.fixable !== false) {
+    const note = prepared.pr
+      ? `I set up \`${prepared.branch}\` and draft #${prepared.pr.number}, but this pass did not produce a change to commit. Ask for another pass when you want me to try again.`
+      : `I created \`${prepared.branch}\` but this pass did not produce a change to commit.`
+    if (permission(config, "comment") === "allow") {
+      await github.comment(repo, number, commandReplyBody(config, note, { actor: "opencode", command: "implement" }))
+    }
+    return { implemented: false, branch: prepared.branch, pr: prepared.pr?.number ?? null }
+  }
+
+  // Preparation could not happen at all — a permission is off. Saying only that
+  // reads better than a triage summary for a request no code was touched for.
+  if (preparedError) {
+    const note = `I cannot create a branch: ${preparedError}. A maintainer has to enable ` +
+      "`bot.permissions.manage_branches` and `bot.permissions.push_pr_branch`."
+    if (permission(config, "comment") === "allow") {
+      await github.comment(repo, number, commandReplyBody(config, note, { actor: "opencode", command: "implement" }))
+    }
+    return { rejected: preparedError }
   }
 
   const body =
@@ -528,8 +601,11 @@ export async function handleComment(
       // On an issue, continue means "finish the work you started".
       const issue = await github.getIssue(repo, input.issueNumber)
       const branch = workBranch(config, input.issueNumber, issue.title)
+      // A previous pass leaves the branch even when the pull request could not
+      // be opened; only the absence of both means there is nothing to continue.
       const linked = await findPullForBranch(github, repo, branch)
-      if (!linked) return { skipped: true, reason: "no working branch for this issue yet" }
+      const onBranch = linked ? true : Boolean(await github.getRef(repo, branch).catch(() => null))
+      if (!onBranch) return { skipped: true, reason: "no working branch for this issue yet" }
       return implementIssue(
         { github, repo, config, workspace: ctx.workspace, log: ctx.log },
         { issueNumber: input.issueNumber, title: issue.title, body: `${issue.body ?? ""}\n\n## Follow-up\n\n${invocation.args.join(" ") || "Another pass: finish what the previous run left."}`, requestId: input.issueNumber },
