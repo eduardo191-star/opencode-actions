@@ -57,6 +57,8 @@ export interface ReviewOptions {
    * runners from work nobody requested, not to refuse work that was.
    */
   requested?: boolean
+  /** Model and reasoning named in the message, for this review only. */
+  overrides?: RequestOverrides
 }
 
 export async function reviewPullRequest(ctx: Context, options: ReviewOptions) {
@@ -99,7 +101,7 @@ export async function reviewPullRequest(ctx: Context, options: ReviewOptions) {
     extraInstructions: bot(config).review?.instructions,
   })
 
-  const result = await runWithPrompt(ctx, "review", prompt, compiled.content)
+  const result = await runWithPrompt(ctx, "review", prompt, compiled.content, options.overrides)
   const review = parseReview(result, ctx)
   const meta = { model: compiled.model, cost: result.cost, durationMs: result.durationMs }
 
@@ -591,7 +593,7 @@ export async function handleComment(
 
   if (invocation.command === "review") {
     if (input.kind !== "pull_request") return { skipped: true }
-    return reviewPullRequest(ctx, { prNumber: input.issueNumber, extra: invocation.args.join(" "), requested: true })
+    return reviewPullRequest(ctx, { prNumber: input.issueNumber, extra: invocation.args.join(" "), requested: true, overrides })
   }
 
   if (invocation.command === "merge") {
@@ -605,7 +607,7 @@ export async function handleComment(
 
   if (invocation.command === "sync") {
     if (input.kind !== "pull_request") return { skipped: true, reason: "sync needs a pull request" }
-    return describePull(ctx, input.issueNumber)
+    return describePull(ctx, input.issueNumber, overrides)
   }
 
   // `continue` is the second pass: the same issue, the same branch, one more
@@ -684,13 +686,20 @@ export async function handleComment(
   }
 
   if (invocation.command === "describe") {
-    return describePull(ctx, input.issueNumber)
+    return describePull(ctx, input.issueNumber, overrides)
   }
 
   // `implement` is its own flow: branch, draft pull request, commits. It used to
   // run a generic command pass first and then the implementer, so the agent read
   // the same issue twice and the first run's output was thrown away.
   if (invocation.command === "implement") {
+    // On a pull request, "implement this" means edit the branch being reviewed.
+    // Sending it to `handleIssue` would look for an issue with that number,
+    // find a pull request instead, and skip — which reads as the bot ignoring
+    // the request.
+    if (input.kind === "pull_request") {
+      return implementOnBranch(ctx, input.issueNumber, invocation.args.join(" "), overrides)
+    }
     return handleIssue(ctx, input.issueNumber, "implement", {
       overrides,
       followUp: invocation.args.join(" ") || undefined,
@@ -812,7 +821,7 @@ export async function resolveConflicts(ctx: Context, number: number) {
   return { resolved: true, files: commit?.files.length ?? 0 }
 }
 
-export async function describePull(ctx: Context, number: number) {
+export async function describePull(ctx: Context, number: number, overrides?: RequestOverrides) {
   const { github, repo, config } = ctx
   const pull = await github.getPull(repo, number)
   const compiled = compileConfig(config, { mode: "describe" })
@@ -824,7 +833,7 @@ export async function describePull(ctx: Context, number: number) {
     head: pull.head.ref,
     currentBody: pull.body ?? "",
     title: pull.title,
-  }), compiled.content)
+  }), compiled.content, overrides)
   if (permission(config, "manage_pull_requests") !== "allow") return { rejected: "manage_pull_requests is not allowed" }
   await github.updatePull(repo, number, { body: result.text.trim() })
   return { described: true }
@@ -876,6 +885,60 @@ async function attachResult(result: RunResult, resultPath: string) {
   }
 
   return Object.assign(result, { resultJson })
+}
+
+/**
+ * Make the change a comment asked for, on the pull request's own branch.
+ *
+ * `implement` on a pull request is the most direct thing anyone types — "apply
+ * this", "@bot cambia el nombre"— and it used to be routed to the issue flow,
+ * which looked for an issue with that number, found a pull request and skipped.
+ * The branch is the one being reviewed, so the commit lands where the reviewer
+ * can see it and the pull request updates by itself.
+ */
+export async function implementOnBranch(
+  ctx: Context,
+  prNumber: number,
+  instruction: string,
+  overrides?: RequestOverrides,
+) {
+  const { github, repo, config } = ctx
+  if (permission(config, "push_pr_branch") !== "allow") return { rejected: "push_pr_branch is not allowed" }
+  const pull = await github.getPull(repo, prNumber)
+  const branch = pull.head.ref
+  assertBranchWrites(config, branch)
+
+  const compiled = compileConfig(config, { mode: "implement" })
+  const prompt = issuePrompt({
+    config,
+    repo: `${repo.owner}/${repo.repo}`,
+    number: prNumber,
+    title: pull.title,
+    body: `## Requested change\n\n${instruction || "Apply what the discussion asks for."}\n\n## Pull request\n\n${(pull.body ?? "").slice(0, 4000)}`,
+    labels: [],
+    comments: "",
+    facts: `Working branch: \`${branch}\` (base \`${pull.base.ref}\`). The checkout is already on it.`,
+    mode: "implement",
+  })
+
+  const result = await runWithPrompt(ctx, "implement", prompt, compiled.content, overrides)
+  const current = await state(ctx.workspace)
+  if (!current.dirty) {
+    ctx.log("the agent produced no file changes")
+    if (permission(config, "comment") === "allow") {
+      await github.comment(repo, prNumber, commandReplyBody(config, "This pass did not produce a change to commit.", { actor: "opencode", command: "implement" }))
+    }
+    return { changed: false, branch }
+  }
+
+  assertWorkflowWrites(config, current.changedFiles)
+  const commit = await commitAll(ctx.workspace, `chore: ${instruction.slice(0, 60) || "apply the requested change"}`, config)
+  if (!commit) return { changed: false, branch }
+  await push(ctx.workspace, branch, config)
+  ctx.log(`pushed ${commit.sha.slice(0, 7)} to ${branch}`)
+
+  await react(github, repo, subjectFor({ number: prNumber, isPull: true }), REACTIONS.done).catch(() => null)
+  return { changed: true, branch, sha: commit.sha, text: result.text.slice(0, 500) }
 }
 
 /** Commit whatever the agent produced and push it to a branch, optionally opening a PR. */
@@ -1078,6 +1141,8 @@ export async function reviewPush(ctx: Context, payload: any) {
     extraInstructions: bot(config).review?.instructions,
   })
 
+  // A push has no message of its own to name a model in; the configured one is
+  // the only answer, which is why there is no override here.
   const result = await runWithPrompt(ctx, "review", prompt, compiled.content)
   const review = parseReview(result, ctx)
   if (!review.findings.length) return { reviewed: true, findings: 0 }
@@ -1144,12 +1209,24 @@ export async function dispatch(ctx: Context, event: EventName, payload: any, tri
       // left a diagnosis and no branch. Assigning is the same request made
       // again, so a report someone had to hand over behaves identically.
       if (payload.action === "assigned") return assignedToBot(ctx, payload)
+      if (payload.action === "edited") {
+        // The body was rewritten. That is how a request is corrected — "no, do
+        // it on the parser instead" — and it carries the same choices a comment
+        // does, so the model named in the new body is used for this pass.
+        const body = String(payload.issue?.body ?? "")
+        if (!botMentioned(body, ctx.config)) return { skipped: true }
+        return handleIssue(ctx, payload.issue.number, "implement", { overrides: parseOverrides(body) })
+      }
       if (payload.action === "opened") {
         // The worker read the issue and said what it wants. A question gets a
         // written answer; a change gets a branch and a pull request. Without a
         // decision the default is to implement, which is the Copilot flow.
         const mode = triage?.intent === "answer" ? "answer" : triage?.intent === "triage" ? "triage" : "implement"
-        return handleIssue(ctx, payload.issue.number, mode)
+        // The body may name a model, the same way a comment can. Writing
+        // `@free-pi/deepseek-v4.1-flash#max` in the issue is simpler than
+        // opening a comment just to say which model should answer.
+        const overrides = parseOverrides(String(payload.issue?.body ?? ""))
+        return handleIssue(ctx, payload.issue.number, mode, { overrides })
       }
       if (payload.action === "reopened") return handleIssue(ctx, payload.issue.number, "triage")
       return { skipped: true }

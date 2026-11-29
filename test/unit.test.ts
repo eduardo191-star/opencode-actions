@@ -805,3 +805,41 @@ test("a comment on a pull request is answered from the pull request's branch", a
   execFileSync("git", ["-C", clone, "checkout", "-q", "-B", "opencode/issue-6", "origin/opencode/issue-6"])
   assert.equal(await checkoutPullBranch(clone, repository, "opencode/issue-6"), "opencode/issue-6")
 })
+
+// ------------------------------------------- a mention is a request for work
+
+// "@bot implementa esto" reached `answer`: the verb was not one of the English
+// command names, so the bot replied in prose and committed nothing. The request
+// was correct, the reader was correct, and only the keyword list was wrong.
+test("a mention asking for a change in Spanish implements it", async () => {
+  const { parseInvocation } = await import("../dist/commands.js")
+  const cfg = { ...DEFAULT_CONFIG, bot: { ...DEFAULT_CONFIG.bot, name: "opencode", aliases: ["@bot", "opencode-actions-bot"] } } as any
+
+  assert.equal(parseInvocation("@bot implementa esto: añade un test", cfg)?.command, "implement")
+  assert.equal(parseInvocation("@opencode arregla el bug del parser", cfg)?.command, "implement")
+  assert.equal(parseInvocation("@bot corrige el nombre de la variable", cfg)?.command, "implement")
+  assert.equal(parseInvocation("@bot añade logging al loader", cfg)?.command, "implement")
+  assert.equal(parseInvocation("@bot crea un test para el parser", cfg)?.command, "implement")
+
+  // A question is still a question, not a request to write code.
+  assert.equal(parseInvocation("@bot explica cómo funciona el loader", cfg)?.command, "answer")
+  assert.equal(parseInvocation("@bot qué hace este archivo", cfg)?.command, "answer")
+
+  // The explicit commands keep working, including the Spanish spelling of one.
+  assert.equal(parseInvocation("/bot implement añade tests", cfg)?.command, "implement")
+  assert.equal(parseInvocation("@bot implement", cfg)?.command, "implement")
+})
+
+// A model named in a mention has to reach the compiled model, or the selector
+// is decoration: the same comment, two different answers, no way to explain it.
+test("a model named in the message reaches the run", async () => {
+  const { parseOverrides, resolveModel } = await import("../dist/overrides.js")
+  const configured = "free-pi/deepseek-v4.1-flash#max"
+
+  assert.equal(resolveModel(configured, parseOverrides("@bot revisa @free-pi/other#low")), "free-pi/other#low")
+  assert.equal(resolveModel(configured, parseOverrides("@bot revisa --reasoning low")), "free-pi/deepseek-v4.1-flash#low")
+  assert.equal(resolveModel(configured, parseOverrides("@bot revisa --model free-pi/x")), "free-pi/x#max")
+
+  // The token leaves the text so the prompt does not explain itself.
+  assert.equal(parseOverrides("@bot revisa @free-pi/other#low").text, "@bot revisa")
+})

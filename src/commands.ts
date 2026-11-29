@@ -57,6 +57,27 @@ export function parseCommand(body: string, config: BotConfig): CommandInvocation
 }
 
 /** Every way the bot answers to, longest first so `@opencode-actions-bot-new` wins over `@opencode`. */
+/**
+ * Does a mention ask for a change to the code?
+ *
+ * Deliberately narrow: this is the difference between committing and answering,
+ * so it matches the verbs people use to ask for work (`implementa`, `arregla`,
+ * `añade`, `agrega`, `crea`) and not the ones used to ask a question
+ * (`explica`, `por qué`, `qué hace`). Spanish and English, accent-insensitive,
+ * because "añade" and "anade" are the same request.
+ *
+ * A false positive is affordable — the implementer reads the issue and reports
+ * that nothing needs changing. A false negative is not: the request is answered
+ * in prose and nothing is written.
+ */
+export function wantsCodeChange(text: string): boolean {
+  const flat = String(text ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+  return /(^|\s)(implementa|implementar|implementalo|implementalo|implementame|arregla|arreglar|arreglalo|corrige|corregir|corrigelo|soluciona|solucionalo|resuelve|resuelvelo|anade|anademe|agrega|agregale|crea|crealo|creame|escribe|escribelo|genera|generalo|refactoriza|migra|actualiza|modifica|cambia|cambialo|haz|realiza|desarrolla|fix|implement|add|create|write|update|change|refactor|migrate|build)(\b|$)/i.test(flat)
+}
+
 export function botHandles(config: BotConfig): string[] {
   const layer = botLayer(config)
   const handles = new Set<string>()
@@ -109,6 +130,12 @@ export function parseInvocation(body: string, config: BotConfig): CommandInvocat
       if (command) {
         const found = invocation(command, args, trimmed)
         if (found) return found
+        // A command in another language. "@bot implementa esto", "@bot corrige
+        // el parser": a person writes the verb of the task they want, not the
+        // English keyword the help text lists, and being answered with prose
+        // instead of a commit is the clearest way for the bot to look broken.
+        const quoted = wantsCodeChange(rest) ? invocation("implement", [rest], trimmed) : null
+        if (quoted) return quoted
       }
       // A bare mention, or a mention of something that is not a command.
       const answer = invocation("answer", rest ? [rest] : [], trimmed)
