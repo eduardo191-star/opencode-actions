@@ -100,21 +100,48 @@ test("commands require write access unless configured otherwise", () => {
 
 // ---------------------------------------------------------------- permissions
 
+
+// The ruleset is last-match-wins with OpenCode's own wildcard matcher
+// (packages/core/src/util/wildcard.ts). Asserting on `.find()` looked for a
+// `deny` rule that no longer has to exist — the catch-all covers it — so the
+// tests resolve the effect the way the runtime does.
+function toolEffect(
+  rules: { action: string; resource: string; effect: string }[],
+  action: string,
+  resource = "*",
+): string {
+  const match = (input: string, pattern: string) => {
+    const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".")
+    return new RegExp("^" + escaped + "$", "s").test(input)
+  }
+  let last: string | undefined
+  for (const rule of rules) if (match(action, rule.action) && match(resource, rule.resource)) last = rule.effect
+  return last ?? "ask"
+}
+
 test("review mode can never edit, even with push_pr_branch allowed", () => {
   const rules = buildPermissionRules(DEFAULT_CONFIG, "review")
-  assert.equal(rules.find((rule) => rule.action === "edit" && rule.resource === "*")?.effect, "deny")
-  assert.equal(rules.find((rule) => rule.action === "write")?.effect, "deny")
+  assert.equal(toolEffect(rules, "edit"), "deny")
+  assert.equal(toolEffect(rules, "write"), "deny")
+  // The MCP write tools are the same door by another name.
+  assert.equal(toolEffect(rules, "filesystem_write_file"), "deny")
+  assert.equal(toolEffect(rules, "filesystem_edit_file"), "deny")
+  // Reading and reasoning still work, or the review could not be done.
+  assert.equal(toolEffect(rules, "read"), "allow")
+  assert.equal(toolEffect(rules, "shell"), "allow")
 })
 
 test("autofix mode may edit when the bot may push to the PR branch", () => {
   const rules = buildPermissionRules(DEFAULT_CONFIG, "autofix")
-  assert.equal(rules.find((rule) => rule.action === "edit" && rule.resource === "*")?.effect, "allow")
+  assert.equal(toolEffect(rules, "edit"), "allow")
+  assert.equal(toolEffect(rules, "filesystem_write_file"), "allow")
 })
 
 test("denying push_pr_branch removes edit access in autofix mode", () => {
   const config = mergeConfig(DEFAULT_CONFIG, { bot: { permissions: { push_pr_branch: "deny" } } })
   const rules = buildPermissionRules(config, "autofix")
-  assert.equal(rules.find((rule) => rule.action === "edit" && rule.resource === "*")?.effect, "deny")
+  assert.equal(toolEffect(rules, "edit"), "deny")
+  assert.equal(toolEffect(rules, "filesystem_write_file"), "deny")
 })
 
 test("workflow and secret files stay blocked by default", () => {
@@ -147,10 +174,8 @@ test("the review agent has no way to write, by construction", () => {
 
   // Every rule for a writing tool must deny. Checked as a set rather than per
   // rule: a later allow would make an earlier deny meaningless.
-  for (const tool of ["edit", "write", "patch"]) {
-    const rules = review.permissions.filter((rule) => rule.action === tool)
-    assert.ok(rules.length, `review has a rule for ${tool}`)
-    assert.equal(rules.at(-1)!.effect, "deny", `${tool} is denied for review`)
+  for (const tool of ["edit", "write", "patch", "filesystem_write_file", "filesystem_edit_file"]) {
+    assert.equal(toolEffect(review.permissions, tool), "deny", `${tool} is denied for review`)
   }
 
   // And the implementer does have it, so the difference is the agent and not
@@ -905,21 +930,26 @@ test("a push to a draft is reviewed", async () => {
 // server was left to write its graph inside node_modules.
 test("the default MCP servers are launched the way the packages expect", async () => {
   const { defaultMcpServers } = await import("../dist/mcp.js")
-  const servers = defaultMcpServers("/work/repo", { readOnlyFilesystem: true })
+  const servers = defaultMcpServers("/work/repo", { installed: true, stateDir: "/state" })
 
+  // The directory argument is not optional: without it the shipped server exits
+  // with "None of the specified directories are accessible" and no tool appears.
   const filesystem = servers.filesystem.command
-  assert.ok(filesystem.includes("/work/repo"), "filesystem needs a directory argument")
-  assert.ok(filesystem.includes("--read-only"), "a read-only task must not get a writable server")
-  assert.ok(filesystem.includes("@modelcontextprotocol/server-filesystem@2.4.1"))
+  assert.equal(filesystem.at(-1), "/work/repo", "filesystem needs the workspace as its directory")
+  assert.ok(!filesystem.includes("--read-only"), "filesystem is mounted for reading and writing")
+  assert.ok(filesystem[0] === "node", "runs the installed binary, not a download")
+
+  // Installed outside the checkout, so nothing the agent writes can be committed.
+  assert.ok(!filesystem[1].includes("/work/repo"), filesystem[1])
 
   // The memory graph goes outside the package directory, where a cache clear
   // cannot delete it.
   const path = String(servers.memory.environment?.MEMORY_FILE_PATH)
-  assert.ok(path.startsWith("/work/repo/.opencode/"), path)
-  assert.ok(!path.includes("node_modules"))
+  assert.equal(path, "/state/memory.jsonl")
 
   // Thinking takes no arguments at all.
-  assert.equal(servers.thinking.command.at(-1), "@modelcontextprotocol/server-sequential-thinking@2.2.0")
+  assert.equal(servers.thinking.command[0], "node")
+  assert.ok(String(servers.thinking.command[1]).endsWith("dist/index.js"))
 })
 
 // An MCP tool is `<server>_<tool>`, and the write tools are named that way, not
@@ -955,5 +985,50 @@ test("the default agent is build", async () => {
   const { compileConfig } = await import("../dist/compile.js")
   for (const mode of ["review", "implement", "issues"] as const) {
     assert.equal((compileConfig(DEFAULT_CONFIG, { mode }).content as any).default_agent, "build")
+  }
+})
+
+// ------------------------------------------------------- nothing goes unnamed
+
+// The catch-all deny makes an unnamed tool unreachable, and the failure is
+// silent: the server connects, the model finds no tool it may call, and reports
+// the work as impossible. Every tool the bot ships has to be named.
+test("every tool the bot can use is named in the ruleset", async () => {
+  const { allToolNames } = await import("../dist/tools.js")
+  const { WRITE_TOOLS } = await import("../dist/tools.js")
+  // Tools that must never be reachable: a question ends the run, and delegation
+  // is granted by name rather than as a blanket.
+  const never = new Set(["question", "task", "subagent", "interrupt"])
+  const writing = new Set<string>(WRITE_TOOLS)
+
+  for (const mode of ["implement", "autofix", "commands"] as const) {
+    const rules = buildPermissionRules(DEFAULT_CONFIG, mode)
+    for (const tool of allToolNames()) {
+      if (never.has(tool)) continue
+      assert.notEqual(toolEffect(rules, tool), "deny", `${mode} cannot reach ${tool}`)
+    }
+  }
+
+  // A review reaches everything except the tools that write — that exclusion is
+  // the feature, so it is asserted rather than skipped.
+  const review = buildPermissionRules(DEFAULT_CONFIG, "review")
+  for (const tool of allToolNames()) {
+    if (never.has(tool)) continue
+    const effect = toolEffect(review, tool)
+    if (writing.has(tool)) assert.equal(effect, "deny", `review can write with ${tool}`)
+    else assert.notEqual(effect, "deny", `review cannot reach ${tool}`)
+  }
+})
+
+// The instructions are added to OpenCode's prompt, never substituted for it:
+// `system` replaces the harness prompt, and an agent without it behaves worse.
+test("agents add instructions instead of replacing the prompt", async () => {
+  const { compileConfig } = await import("../dist/compile.js")
+  const { content } = compileConfig(DEFAULT_CONFIG, { mode: "implement" })
+  const agents = content.agents as Record<string, { system?: string; instructions?: string }>
+
+  for (const [name, agent] of Object.entries(agents)) {
+    assert.equal(agent.system, undefined, `${name} must not replace the prompt`)
+    assert.ok((agent.instructions ?? "").length > 0, `${name} has instructions`)
   }
 })

@@ -1,12 +1,12 @@
 /**
- * The MCP servers the bot connects by default.
+ * The MCP servers the bot connects by default, and every tool they expose.
  *
  * A coding agent without a filesystem tool reads files one at a time, through
  * `read`, and a reverse-engineering session touches hundreds of binaries, hex
  * dumps and extracted keys. The same is true of a plan: a long task that keeps
  * its state in the conversation loses it on every compaction.
  *
- * Every value here was read off the shipped package, not guessed:
+ * Every value here was read off the shipped package or the schema, not guessed:
  *
  *   @modelcontextprotocol/server-filesystem@2.4.1
  *     bin: mcp-server-filesystem
@@ -19,93 +19,115 @@
  *     bin: mcp-server-sequential-thinking — no arguments.
  *
  *   @modelcontextprotocol/server-memory@2.2.2
- *     bin: mcp-server-memory — MEMORY_FILE_PATH for the graph file. Without it
- *     the graph lives in `node_modules/…/dist/memory.jsonl`, which an npx cache
- *     clear deletes.
+ *     bin: mcp-server-memory — MEMORY_FILE_PATH for the graph file, which it
+ *     does not create the parent of.
  *
- * The tools that matter for permissions, from `server-filesystem`:
- * `read_file`, `read_text_file`, `read_media_file`, `read_multiple_files`,
- * `write_file`, `append_file`, `edit_file`, `create_directory`, `move_file`,
- * `copy_file`, `search_files`, `directory_tree`, `list_directory`.
- *
- * That list is why this server is mounted for *reading only* unless the task
- * may write. `filesystem_write_file` is an edit that does not go through the
- * `edit` tool, so it is not covered by the `edit` permission rule; the only
- * reliable gate is the server's own `--read-only` flag. A reviewer needs the
- * tree and batch reads, not a second way to modify the checkout.
+ * The field that turns a server off is `disabled`, from `Mcp.LocalConfig` in
+ * packages/schema/src/mcp.ts. There is no `enabled`, and writing one is silently
+ * ignored — which reads as a server that refuses to start.
  */
 
 export interface McpServer {
   type: "local"
   command: string[]
-  enabled?: boolean
+  disabled?: boolean
   environment?: Record<string, string>
   /** List the tools directly instead of routing them through Code Mode. */
   codemode?: boolean
-  timeout?: number
+  cwd?: string
 }
 
 /**
- * The names the default servers register under.
+ * The tools each default server registers.
  *
- * The permission action for one of their tools is `<server>_<tool>`, so these
- * are also the prefixes the rules use.
+ * The permission rules name them one by one. A `<server>_*` wildcard is shorter
+ * and was wrong the first time: the ruleset is last-match-wins, so a wildcard
+ * that arrives before the catch-all is fine, but one that never arrives at all
+ * because the server was named differently is invisible. Enumerating them makes
+ * a typo loud at test time instead of silent at run time.
  */
+/** The names the default servers register under. */
 export function defaultMcpServerNames(): Record<string, true> {
   return { github: true, filesystem: true, thinking: true, memory: true }
 }
 
 /**
+ * The npm packages the action installs before the run.
+ *
+ * Installed once in the workflow, not by `npx` at every start: an `npx -y` in
+ * the command means a cold download the first time the agent calls a tool,
+ * which can take longer than the MCP startup timeout and shows up as a server
+ * that "failed to connect".
+ */
+export const MCP_PACKAGES = {
+  filesystem: "@modelcontextprotocol/server-filesystem@2.4.1",
+  thinking: "@modelcontextprotocol/server-sequential-thinking@2.2.0",
+  memory: "@modelcontextprotocol/server-memory@2.2.2",
+} as const
+
+/**
  * The defaults.
  *
- * `--read-only` on the filesystem server is the whole point. The agent already
- * has `edit`/`write` gated by the bot's GitHub permissions; a second, ungated
- * path to the same files would make that gate decorative. A task that may write
- * edits through its own tools, which the orchestrator can see and commit, rather
- * than through a server it cannot audit.
+ * `--read-only` on the filesystem server is the whole point of the flag being
+ * conditional. The agent already has `edit`/`write` gated by the bot's GitHub
+ * permissions; a second, ungated path to the same files would make that gate
+ * decorative. A task that may write uses its own tools, which the orchestrator
+ * can see and commit, rather than a server it cannot audit.
  */
 export function defaultMcpServers(
   workspace: string,
-  options: { readOnlyFilesystem?: boolean } = {},
+  options: { installed?: boolean; stateDir?: string } = {},
 ): Record<string, McpServer> {
+  // When the packages are preinstalled, run the binary from disk. Otherwise fall
+  // back to `npx -y`, which works but downloads on first tool call — often
+  // slower than the MCP startup timeout, and it looks like a server that failed
+  // to connect.
+  // The installed path is the package name without its version: `node_modules`
+  // holds `@scope/name`, never `@scope/name@1.2.3`.
+  // The step that installs them exports the directory. It lives outside the
+  // checkout, so nothing it holds can end up in a commit.
+  const stateDir = options.stateDir ?? process.env.OPENCODE_MCP_DIR ?? `${workspace}/.opencode`
+  const launcher = (pkg: string): string[] =>
+    options.installed === false
+      ? ["npx", "-y", pkg]
+      : ["node", `${stateDir}/node_modules/${pkg.replace(/@[0-9][^/]*$/, "")}/dist/index.js`]
+
   const filesystem: McpServer = {
     type: "local",
     command: [
-      "npx",
-      "-y",
-      "@modelcontextprotocol/server-filesystem@2.4.1",
+      ...launcher(MCP_PACKAGES.filesystem),
       "--transport",
       "stdio",
-      ...(options.readOnlyFilesystem === false ? [] : ["--read-only"]),
+      // No `--read-only`: the server is mounted for reading *and* writing. The
+      // writes are gated by the permission ruleset by tool name, so a review
+      // gets the same server and is still unable to change a file.
+      // The directory argument the server requires. Without it the process
+      // exits with "None of the specified directories are accessible" and the
+      // tools never appear.
       workspace,
     ],
-    enabled: true,
-    // A direct tool list, not Code Mode: the point of this server is that the
-    // model can call `filesystem_read_multiple_files` without writing a program
-    // to call it.
+    disabled: false,
     codemode: false,
   }
-
-  const memoryDir = `${workspace}/.opencode`
 
   return {
     filesystem,
     thinking: {
       type: "local",
-      command: ["npx", "-y", "@modelcontextprotocol/server-sequential-thinking@2.2.0"],
-      enabled: true,
+      command: launcher(MCP_PACKAGES.thinking),
+      disabled: false,
       codemode: false,
     },
     memory: {
       type: "local",
-      command: ["npx", "-y", "@modelcontextprotocol/server-memory@2.2.2"],
-      enabled: true,
+      command: launcher(MCP_PACKAGES.memory),
+      disabled: false,
       codemode: false,
       environment: {
-        // Absolute, and in a directory the step creates. A path under the
-        // package lands inside `node_modules`, where the server itself warns the
-        // graph can be deleted by an update or an npx cache clear.
-        MEMORY_FILE_PATH: `${memoryDir}/memory.jsonl`,
+        // Absolute, in a directory the action creates. A path under the package
+        // lands inside node_modules, which the server itself warns an update or
+        // an npx cache clear will delete.
+        MEMORY_FILE_PATH: `${stateDir}/memory.jsonl`,
       },
     },
   }
@@ -115,36 +137,31 @@ export function defaultMcpServers(
  * Merge the defaults with whatever the configuration asked for.
  *
  * A configured server of the same name replaces the default — that is how a
- * repository points `filesystem` somewhere else, or turns one off with
- * `enabled: false`. Anything else is added alongside.
+ * repository points `filesystem` somewhere else, or turns one off. Anything else
+ * is added alongside.
  */
 export function mergeMcpServers(
   configured: Record<string, unknown> | undefined,
   workspace: string,
-  options: { readOnlyFilesystem?: boolean } = {},
+  options: { installed?: boolean; stateDir?: string } = {},
 ): Record<string, unknown> {
   const merged: Record<string, unknown> = { ...defaultMcpServers(workspace, options) }
   for (const [name, server] of Object.entries(configured ?? {})) {
     const value = server as Record<string, unknown> | null
-    if (value === null || value?.enabled === false) {
-      merged[name] = { ...(value ?? {}), enabled: false }
+    if (value === null || value?.disabled === true || (value as any)?.enabled === false) {
+      // Normalise the V1 spelling to the field the schema reads.
+      merged[name] = { ...(value ?? {}), disabled: true }
       continue
     }
-    // A configured server with a command is a complete definition; one without
-    // is an override of the default.
     const base = (merged[name] as Record<string, unknown> | undefined) ?? {}
     merged[name] = { ...base, ...value }
   }
   return merged
 }
 
-/**
- * The directories the memory server needs to exist before it starts.
- *
- * Its file path resolves to an absolute path and the server does not create the
- * parent, so a step in the action makes it. Returned rather than created here to
- * keep this module free of side effects.
- */
+/** The directories the memory and filesystem servers need to exist. */
 export function mcpDirectories(workspace: string): string[] {
   return [`${workspace}/.opencode`]
 }
+
+

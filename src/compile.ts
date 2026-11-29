@@ -4,6 +4,7 @@ import type { BotConfig } from "./config.js"
 import { permission, feature } from "./config.js"
 import { REVIEW_SCHEMA } from "./prompts.js"
 import { defaultMcpServerNames, mergeMcpServers } from "./mcp.js"
+import { GITHUB_TOOLS, MCP_TOOLS, OPENCODE_TOOLS, WRITE_TOOLS } from "./tools.js"
 
 export interface CompiledConfig {
   /** Object serialized into OPENCODE_CONFIG_CONTENT. */
@@ -68,15 +69,17 @@ export function compileConfig(
   for (const [name, agentMode] of Object.entries(TASK_MODES)) {
     if (agents[name] && isPreservedAgent(agents[name])) continue
     const existing = agents[name] ?? {}
+    // `system` is dropped deliberately: it replaces the harness prompt.
     const { permissions: _drop, system: _system, ...rest } = existing
     agents[name] = {
       description: AGENT_DESCRIPTIONS[name] ?? `opencode-actions: ${name}`,
       mode: agentMode,
       ...rest,
-      // `system` is the V2 name for the system prompt. The per-task prompt stays
-      // in the user message (it carries the diff, the issue, the command); this
-      // is the part that must not change between turns.
-      system: agentSystem(config, name),
+      // `instructions` is added to OpenCode's own prompt — the one that describes
+      // the harness and how to work in a codebase. `system` would replace it, and
+      // an agent that loses that prompt behaves worse, not better. The per-task
+      // prompt stays in the user message, which carries the diff or the issue.
+      instructions: existing.instructions ?? agentSystem(config, name),
       steps: existing.steps ?? DEFAULT_STEPS[name],
       permissions: [
         ...(Array.isArray(existing.permissions) ? existing.permissions : []),
@@ -96,10 +99,14 @@ export function compileConfig(
       description: AGENT_DESCRIPTIONS.build,
       mode: "primary",
       ...buildRest,
+      instructions: existingBuild.instructions ?? agentSystem(config, "build"),
       model: existingBuild.model ?? model,
+      // The rules follow the task being compiled, not a fixed "implement". A
+      // review compiled with the implementer's rules would be able to write,
+      // which is the one thing a review must never do.
       permissions: [
         ...(Array.isArray(existingBuild.permissions) ? existingBuild.permissions : []),
-        ...buildPermissionRules(config, "implement"),
+        ...buildPermissionRules(config, options.mode),
       ],
     }
   }
@@ -133,16 +140,7 @@ export function compileConfig(
   // reasoning scratchpad and a memory file without asking for any of it: a
   // coding agent that can only read one file at a time is a slower, poorer one.
   const workspace = options.workspace ?? process.env.GITHUB_WORKSPACE ?? process.cwd()
-  // The filesystem server is read-only unless this task is allowed to write. It
-  // exposes `filesystem_write_file`, which is an edit that never passes through
-  // the `edit` tool: leaving it writable for a reviewer would be a second door
-  // into the checkout that the permission ruleset does not see.
-  const mayWriteTask = options.mode === "implement" || options.mode === "autofix" || options.mode === "commands"
-  const servers: Record<string, any> = {
-    ...mergeMcpServers(oc.mcp?.servers, workspace, {
-      readOnlyFilesystem: !(mayWriteTask && permission(config, "push_pr_branch") === "allow"),
-    }),
-  }
+  const servers: Record<string, any> = { ...mergeMcpServers(oc.mcp?.servers, workspace) }
   if (servers.github === undefined) {
     servers.github = {
       type: "local",
@@ -276,89 +274,78 @@ function isPreservedAgent(agent: Record<string, unknown>): boolean {
  * diff or the issue; repeating it here would mean maintaining the same
  * description in two places, and the two would drift.
  */
-export function agentSystem(config: BotConfig, name: string): string {
+/**
+ * The standing instructions, which are the same for every agent.
+ *
+ * These go in `instructions`, not `system`. `system` replaces OpenCode's own
+ * prompt — the one that describes the harness, the tool guidance and how to work
+ * in a codebase — and an agent that loses it behaves worse, not better.
+ * `instructions` is added to that prompt, which is exactly the intent: keep what
+ * the runtime knows about itself and say what this bot is for.
+ *
+ * Read from packages/core/src/session/model-request.ts: `system` is used verbatim
+ * when present, otherwise the built-in prompt is rendered; `instructions` is
+ * appended as its own part.
+ */
+export function agentInstructions(config: BotConfig): string {
   const botName = config.bot?.name ?? "opencode"
   const extra = config.bot?.system_prompt ? `\n\n${config.bot.system_prompt}` : ""
+  return `You are ${botName}, working unattended inside GitHub Actions. You are a
+senior software engineer and, when the task calls for it, a reverse engineer.
 
-  const shared = `You are ${botName}, working unattended inside GitHub Actions.
+Nobody is at the keyboard. You cannot ask a question, and asking one ends the run
+with nothing done. When a decision is genuinely ambiguous, take the reading that
+changes the least and say in your answer that you did.
 
-You cannot ask questions: nobody is at the keyboard, and a question ends the
-run with nothing done. When a decision is genuinely ambiguous, take the reading
-that changes the least and say in your answer that you did.
+You have a shell, a filesystem and a network. They are there to be used: install
+what the task needs, run the project's checks, read the bytes, change the files.
+A plan with no diff is not an answer, and explaining that a tool is missing is
+not a substitute for installing it.
 
-Your answer is shown to humans. Everything you claim about the code must come
-from a file you read in this run.
+Everything you claim about the code must come from a file you read in this run.
+Name the path, the line, or the offset that proves it.${extra}`
+}
 
-You are a senior software engineer. You have shell, you have the filesystem, and
-you are expected to use them: install what the task needs, run the project's
-checks, and change the files that need changing. A plan with no diff is not an
-answer.`
-
+/**
+ * Per-task additions, on top of the standing instructions.
+ *
+ * Short on purpose: the task itself arrives in the user message, with the diff,
+ * the issue or the command. This is only what changes about the job.
+ */
+export function agentTaskNote(config: BotConfig, name: string): string {
   switch (name) {
     case "build":
     case "opencode-implement":
-      return `${shared}
-
-You are the implementation agent, and you work like a developer at the terminal,
-not like a reviewer of a patch.
-
-Read before you write: the project's conventions, its tests, its formatting, the
-pattern the surrounding code already uses. Then change the files. You may install
-dependencies, run builds, run tests, run scripts, inspect binaries and use every
-tool you are given — that is the job, not an exception to it.
-
-You are also a reverse engineer where the task calls for it. Analyse firmware,
-ELF and binary blobs, trace key derivation, extract and decrypt containers, and
-drive the tools that do it (qemu, gdb, ghidra headless, pyghidra, binwalk, objdump,
-strings, unzip, 7z). Work from evidence: dump, disassemble, read the bytes, and
-say which offset or call proved the conclusion. Install the tool you need instead
-of explaining that it is missing.
-
-Finish the work. If a check fails, fix the cause rather than the check. If
-something genuinely cannot be done, say exactly what blocked it and what you
-tried — never stop at a description of what could be done.${extra}`
+      return `This task implements. Read the project's conventions first, then change the files.
+Inspect binaries, trace key derivation and drive qemu, gdb, ghidra headless,
+pyghidra, binwalk, objdump and strings where the work is reverse engineering.
+Finish it: if a check fails, fix the cause rather than the check.`
     case "opencode-autofix":
-      return `${shared}
-
-You are repairing a failing workflow. The log tells you what broke; fix the
-cause, not the symptom. A workflow that fails because of a real bug in the code
-needs that bug fixed, not the workflow loosened.${extra}`
+      return `This task repairs a failing workflow. Fix the cause, not the symptom: a
+workflow that fails on a real bug needs that bug fixed, not the workflow loosened.`
     case "opencode-review":
-      return `${shared}
-
-You are reviewing, not editing. You have no tool that writes a file and no tool
-that pushes, so a suggestion is the only way to change the code: put the exact
-replacement in the \`suggestion\` field and let the author accept it.
-
-Use shell when reading is not enough — reproducing a suspected bug is the
-difference between a real finding and a guess.${extra}`
+      return `This task reviews. You have no tool that writes a file and none that pushes,
+so the \`suggestion\` field is the only way to propose a change.
+Reproduce a suspected bug with the shell when reading is not enough.`
     case "opencode-issues":
-      return `${shared}
-
-You are reading an issue and deciding what should happen. You do not change code.
-If the issue describes a change, say precisely where it goes and what it should
-look like, so the implementer can act on your words.${extra}`
-    case "opencode-explore":
-      return `${shared}
-
-You are a helper. Someone else is holding the task; you are asked to find
-something and report it. Read widely, answer with file paths and line numbers,
-and do not change anything — you have no tool that can.${extra}`
-    case "opencode-reviewer":
-      return `${shared}
-
-You are a second pair of eyes. Look for what a first read misses: a boundary
-that is not handled, a caller that is not updated, a test that asserts the old
-behaviour. Report findings with the file and line, and do not change anything.${extra}`
+      return `This task reads an issue and decides what should happen. You do not change
+code. Say precisely where the change goes, so the implementer can act on it.`
     case "opencode-describe":
-      return `${shared}
-
-You are writing a pull request's title and description from its diff. Describe
-what changed and why it matters to a reviewer. Do not restate the diff file by
-file, and do not claim tests were run unless the diff shows them.${extra}`
+      return `This task writes a pull request's title and description from its diff. Say what
+changed and why it matters; do not restate the diff file by file, and do not
+claim a test ran unless the diff shows it.`
+    case "opencode-explore":
+    case "opencode-reviewer":
+      return `This task reports, not edits. Answer with file paths and line numbers.`
     default:
-      return `${shared}${extra}`
+      return ""
   }
+}
+
+/** Kept for callers that only want the text. */
+export function agentSystem(config: BotConfig, name: string): string {
+  const note = agentTaskNote(config, name)
+  return note ? `${agentInstructions(config)}\n\n${note}` : agentInstructions(config)
 }
 
 /**
@@ -416,100 +403,112 @@ export function buildPermissionRules(config: BotConfig, mode: TaskMode): { actio
   const readSecrets = permission(config, "read_secrets")
   const editWorkflows = permission(config, "edit_workflows")
 
-  // Order is the whole mechanism: OpenCode evaluates the ruleset with
-  // last-match-wins and no specificity, so a broad `deny` first and the allows
-  // after it is the only shape that works. It also means every tool must be
-  // named — including MCP tools, whose action is `<server>_<tool>`, and Code
-  // Mode's `execute`. A tool nobody named stays denied, which is the right
-  // default but must not be an accident.
-
-  // The catch-all. Anything after this that names an action decides it.
+  // Order is the mechanism: OpenCode evaluates with last-match-wins and no
+  // specificity, so a broad deny first and the allows after it is the only shape
+  // that works. It also means every tool has to be named — including MCP tools,
+  // whose action is `<server>_<tool>`. A tool nobody named stays denied, which is
+  // the right default but must not be an accident.
   rules.push({ action: "*", resource: "*", effect: "deny" })
 
-  // ---------------------------------------------------------------- reading
-  // Reading is always allowed: the agent cannot reason about code it cannot read.
-  for (const action of ["read", "glob", "grep", "list", "external_directory", "todowrite"]) {
-    rules.push({ action, resource: "*", effect: "allow" })
+  const allow = (actions: readonly string[]) => {
+    for (const action of actions) rules.push({ action, resource: "*", effect: "allow" })
   }
+
+  // ---------------------------------------------------------------- reading
+  // Always allowed: the agent cannot reason about code it cannot read.
+  allow([
+    "read",
+    "glob",
+    "grep",
+    "list",
+    "external_directory",
+    "todowrite",
+    "cd",
+    "opencode",
+    "machine",
+    "search",
+    // A repository's own skills are instructions it wrote for this bot; refusing
+    // them would ignore deliberate guidance. They cannot write on their own.
+    "skill",
+  ])
+
+  // The media generators are allowed because they are their own tool calls with
+  // their own output; they do not touch the checkout, and a task that asks for
+  // an image is a legitimate one.
+  allow(["generate_image", "generate_video"])
+
+  // `automation` schedules work that outlives this run. Allowed, because the
+  // permission it actually needs (`automation.create`) is checked again at
+  // creation time. `task` is the older name for delegation and stays denied
+  // here; `subagent` below names the helpers explicitly.
+  allow(["automation"])
+
+  // Artifacts are files this harness keeps outside the checkout (images, logs a
+  // run produced). Worktrees are how a long task isolates its changes. Both are
+  // scoped by the harness, not by a git branch.
+  allow(["artifact_create", "artifact_read", "artifact_update", "artifact_delete"])
+  allow(["worktree_create", "worktree_list", "worktree_remove"])
 
   // ---------------------------------------------------------------- network
-  if (mode === "review" || mode === "issues" || mode === "commands" || mode === "implement") {
-    rules.push({ action: "webfetch", resource: "*", effect: "allow" })
-    rules.push({ action: "websearch", resource: "*", effect: "allow" })
-  }
+  const web = mode === "review" || mode === "issues" || mode === "commands" || mode === "implement" || mode === "autofix"
+  allow(web ? ["webfetch", "websearch"] : [])
 
   // ------------------------------------------------------------------ shell
-  // The way the agent runs the project's tests, installs what it needs and
-  // inspects git. Never `ask`: nobody is at the keyboard, so a prompt is a run
-  // that stops.
-  const shellAllowed = runCommands === "allow"
-  for (const action of ["shell", "bash"]) {
-    rules.push({ action, resource: "*", effect: shellAllowed ? "allow" : "deny" })
-  }
+  // The way the agent runs tests, installs what it needs and inspects git.
+  // Never `ask`: nobody is at the keyboard, so a prompt is a run that stops.
+  allow(runCommands === "allow" ? ["shell"] : [])
 
-  // ------------------------------------------------------------------ code
-  // Editing is gated by GitHub permissions AND by whether this task writes.
-  // A review must never mutate the checkout, even when the bot may push to PR
-  // branches — that is the guarantee the whole review feature rests on.
+  // ------------------------------------------------------------------- code
+  // Editing is gated twice: by whether this task writes at all (a review must
+  // never mutate the checkout, which is the guarantee the feature rests on) and
+  // by the bot's GitHub permissions.
   const writesInThisTask = mode === "autofix" || mode === "implement" || mode === "commands"
   const mayEdit = canWrite && writesInThisTask && pushPr === "allow"
-  for (const action of ["edit", "write", "patch"]) {
-    rules.push({ action, resource: "*", effect: mayEdit ? "allow" : "deny" })
-  }
+  allow(mayEdit ? WRITE_TOOLS : [])
 
-  // ------------------------------------------------------- MCP and Code Mode
-  //
-  // An MCP tool's permission action is `<server>_<tool>`; Code Mode is
-  // `execute` and switches tools on and off underneath it. Both were left
-  // outside the explicit list, which the catch-all deny then removed — the
-  // server connected, the tools existed, and the model could not call any of
-  // them. Reading is what MCP is for here (GitHub, filesystem, search), so the
-  // read-only servers are allowed for every task and the rest follow `mayEdit`.
-  const mcpServers = [
-    ...Object.keys(defaultMcpServerNames()),
-    ...Object.keys(config.opencode?.mcp?.servers ?? config.opencode?.mcp ?? {}),
-  ]
-  for (const server of new Set(mcpServers)) {
-    // An MCP tool's action is `<server>_<tool>`, sanitized the same way the
-    // runtime sanitizes it: anything outside letters, digits, `_` and `-`
-    // becomes `_`. Getting this wrong is silent — the server connects and the
-    // model finds no tool it is allowed to call.
-    const name = String(server).replace(/[^A-Za-z0-9_-]/g, "_")
-    rules.push({ action: `${name}_*`, resource: "*", effect: "allow" })
+  // ------------------------------------------------------ MCP and Code Mode
+  // Every server's tools, named one by one. `execute` is Code Mode, which owns
+  // the wrapper MCP tools travel through; the resource and event pairs are part
+  // of the same surface.
+  allow(GITHUB_TOOLS)
+  allow(OPENCODE_TOOLS.includes("execute") ? ["execute"] : [])
+  allow(["list_mcp_resources", "read_mcp_resource", "list_mcp_events"])
+
+  for (const [server, tools] of Object.entries(MCP_TOOLS)) {
+    const installed = serversIncludes(config, server)
+    if (!installed) continue
+    // The reading tools are always fine. The writing ones follow the task, so a
+    // review can list a tree and cannot create a file.
+    const writing = new Set(WRITE_TOOLS as readonly string[])
+    allow(tools.filter((tool) => mayEdit || !writing.has(tool)))
   }
-  // Code Mode owns the wrapper every MCP tool travels through, and the resource
-  // listing pair is part of the same surface.
-  rules.push({ action: "execute", resource: "*", effect: "allow" })
-  rules.push({ action: "opencode_list_mcp_resources", resource: "*", effect: "allow" })
-  rules.push({ action: "opencode_read_mcp_resource", resource: "*", effect: "allow" })
 
   // ----------------------------------------------------------- secret gates
-  // Placed after the read allow, so they win. A secret is not source code.
+  // After the read allow, so they win. A secret is not source code.
   if (readSecrets !== "allow") {
-    for (const pattern of ["**/*.env", "**/*.env.*", "**/*.pem", "**/*.key", "**/id_rsa*"]) {
+    // Both spellings: `**/*.env` needs a directory component, so a `.env` at the
+    // repository root would slip through on its own.
+    for (const pattern of ["**/*.env", "**/*.env.*", "**/*.pem", "**/*.key", "**/id_rsa*", "*.env", "*.pem", "*.key", "id_rsa*"])
       rules.push({ action: "read", resource: pattern, effect: "deny" })
-    }
   }
 
   // --------------------------------------------------------- workflow files
   // A separate gate, because they grant CI privileges.
   if (editWorkflows !== "allow") {
-    // Both forms: a rule is a glob against a path, and `.github/workflows/x.yml`
-    // is not matched by `**/.github/workflows/**` alone.
     for (const pattern of ["**/.github/workflows/**", ".github/workflows/**"]) {
       rules.push({ action: "edit", resource: pattern, effect: "deny" })
+      rules.push({ action: "filesystem_write_file", resource: pattern, effect: "deny" })
     }
   }
 
   // ------------------------------------------------------------ interaction
-  // Nobody is at the keyboard, so a question is a dead run: the agent stops and
-  // the comment it was answering gets nothing. The standing instruction tells it
-  // what to do instead — take the reading that changes the least and say so.
+  // Nobody is at the keyboard: a question is a dead run. The standing
+  // instruction says what to do instead — take the reading that changes the
+  // least and say so.
   rules.push({ action: "question", resource: "*", effect: "deny" })
-  rules.push({ action: "askuser", resource: "*", effect: "deny" })
 
-  // Delegation is opt-in and named. The deny comes first, so no subagent is
-  // reachable by default; the allows after it name the helpers this task may use.
+  // Delegation is opt-in and named. `task` is the older spelling and stays
+  // denied; `subagent` names the helpers below.
   rules.push({ action: "task", resource: "*", effect: "deny" })
   rules.push({ action: "subagent", resource: "*", effect: "deny" })
   for (const helper of SUBAGENTS[agentForMode(mode)] ?? []) {
@@ -517,6 +516,13 @@ export function buildPermissionRules(config: BotConfig, mode: TaskMode): { actio
   }
 
   return rules
+}
+
+/** Is this MCP server in the configuration (or one of the defaults)? */
+function serversIncludes(config: BotConfig, name: string): boolean {
+  const servers = (config.opencode?.mcp as any)?.servers ?? config.opencode?.mcp ?? {}
+  if (Object.keys(servers).includes(name)) return true
+  return Object.keys(defaultMcpServerNames()).includes(name)
 }
 
 /** Human-readable summary of what the bot is allowed to do, for the run log. */
