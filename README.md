@@ -6,7 +6,7 @@ MCP tools to the agent. Reviews post inline `suggestion` blocks the author appli
 click; the bot never pushes during a review.
 
 ```yaml
-- uses: eduardo191-star/opencode-actions@v1
+- uses: eduardo191-star/opencode-actions@v0
   with:
     github-token: ${{ secrets.GITHUB_TOKEN }}
     config-repo: my-org/bot-config
@@ -155,7 +155,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
-      - uses: eduardo191-star/opencode-actions@v1
+      - uses: eduardo191-star/opencode-actions@v0
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           config-repo: my-org/bot-config
@@ -183,7 +183,7 @@ jobs:
         with:
           ref: ${{ github.event.issue.pull_request && format('refs/pull/{0}/head', github.event.issue.number) || github.event.repository.default_branch }}
           fetch-depth: 0
-      - uses: eduardo191-star/opencode-actions@v1
+      - uses: eduardo191-star/opencode-actions@v0
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           config-repo: my-org/bot-config
@@ -211,7 +211,7 @@ jobs:
         with:
           ref: ${{ github.event.workflow_run.head_branch }}
           fetch-depth: 0
-      - uses: eduardo191-star/opencode-actions@v1
+      - uses: eduardo191-star/opencode-actions@v0
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           config-repo: my-org/bot-config
@@ -235,7 +235,7 @@ When `config-repo` is **private**, pass `config-token` with a token that can rea
 ### One repository
 
 ```yaml
-- uses: eduardo191-star/opencode-actions@v1
+- uses: eduardo191-star/opencode-actions@v0
   with:
     github-token: ${{ secrets.GITHUB_TOKEN }}
     config-repo: my-org/bot-config

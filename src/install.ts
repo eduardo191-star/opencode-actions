@@ -224,7 +224,7 @@ function parseArgs(argv: string[]): InstallOptions {
     configRef: "main",
     model: "free-pi/glm-5.3-flash",
     plugins: "@eduardo191labs/opencode-free-pi@latest",
-    actionRef: "v1",
+    actionRef: "v0",
     token: process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN ?? "",
     secretName: "FREEPI_JWT",
     secretValue: process.env.FREEPI_JWT,
@@ -321,7 +321,7 @@ Flags:
   --config-ref <ref>     Configuration ref (default: main)
   --model <id>           Model for the workflows (default: free-pi/glm-5.3-flash)
   --plugins <list>       Plugins installed in the workflows
-  --action-ref <ref>     Tag of opencode-actions to use (default: v1)
+  --action-ref <ref>     Tag of opencode-actions to use (default: v0)
   --secret-name <name>   Secret to copy (default: FREEPI_JWT)
   --secret-value <text>  Secret value; defaults to $FREEPI_JWT
   --exclude <name>       Repository to skip (repeatable)

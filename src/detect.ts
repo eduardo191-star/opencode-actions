@@ -164,7 +164,7 @@ export function workflowTemplates(options: {
   actionRef?: string
   stack?: Stack
 }): WorkflowFile[] {
-  const actionRef = options.actionRef ?? "v1"
+  const actionRef = options.actionRef ?? "v0"
   const configRef = options.configRef ?? "main"
   const model = options.model ?? "free-pi/deepseek-v4.1-flash#max"
   const plugins = options.plugins ?? "@eduardo191labs/opencode-free-pi@latest"
