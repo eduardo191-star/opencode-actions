@@ -5,8 +5,8 @@
 # on stdin: it never appears on the command line, in `ps`, or in the output.
 set -euo pipefail
 
-KEY_FILE="${HOME}/.config/opencode/app-opencode-actions-bot.pem"
-APP_ID="5975979"
+KEY_FILE="${HOME}/.config/opencode/app-opencode-actions-bot-new.pem"
+APP_ID="5976398"
 OWNER="eduardo191-star"
 
 [ -s "$KEY_FILE" ] || { echo "missing key: $KEY_FILE"; exit 1; }

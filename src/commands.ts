@@ -50,11 +50,11 @@ export function parseCommand(body: string, config: BotConfig): CommandInvocation
   return parseInvocation(body, config)
 }
 
-/** Every way the bot answers to, longest first so `@opencode-actions-bot` wins over `@opencode`. */
+/** Every way the bot answers to, longest first so `@opencode-actions-bot-new` wins over `@opencode`. */
 export function botHandles(config: BotConfig): string[] {
   const layer = botLayer(config)
   const handles = new Set<string>()
-  handles.add(`@${(layer.name ?? "opencode-actions-bot").toLowerCase()}`)
+  handles.add(`@${(layer.name ?? "opencode-actions-bot-new").toLowerCase()}`)
   for (const alias of layer.aliases ?? []) handles.add(alias.startsWith("@") ? alias.toLowerCase() : `@${alias.toLowerCase()}`)
   return [...handles].sort((a, b) => b.length - a.length)
 }
@@ -83,7 +83,7 @@ export function parseInvocation(body: string, config: BotConfig): CommandInvocat
       continue
     }
 
-    // `@opencode-actions-bot review`. A mention with no command is still a
+    // `@opencode-actions-bot-new review`. A mention with no command is still a
     // mention, so it falls back to `answer`: "how does this work?" is the most
     // common thing anyone types at a bot, and it needs no keyword.
     for (const handle of handles) {

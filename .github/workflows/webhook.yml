@@ -153,7 +153,7 @@ jobs:
               echo "| Status | deployed |"
               echo ""
               if [ "$MANUAL" = "true" ]; then
-                echo "Paste these into <https://github.com/settings/apps/opencode-actions-bot> → **Webhook**:"
+                echo "Paste these into <https://github.com/settings/apps/opencode-actions-bot-new> → **Webhook**:"
                 echo ""
                 echo "- **Webhook URL**: `$URL`"
                 echo "- **Webhook secret**: `$SECRET`"

@@ -341,7 +341,7 @@ jobs:
       contains(github.event.comment.body, '/oc') ||
       contains(github.event.comment.body, '@bot') ||
       contains(github.event.comment.body, '@opencode') ||
-      contains(github.event.comment.body, 'opencode-actions-bot')
+      contains(github.event.comment.body, 'opencode-actions-bot-new')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
