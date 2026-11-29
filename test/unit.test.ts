@@ -242,7 +242,12 @@ test("falls back to unknown for an unrecognised repository", () => {
 
 test("workflow templates are valid and self-consistent", () => {
   const files = workflowTemplates({ configRepo: "owner/config", model: "free-pi/x" })
-  assert.equal(files.length, 3)
+  // One workflow per event: a repository only pays for the events it uses.
+  assert.equal(files.length, 5)
+  const paths = files.map((file) => file.path).join(" ")
+  for (const event of ["review", "commands", "comments", "commits", "issues"]) {
+    assert.ok(paths.includes(event), `missing a workflow for ${event}`)
+  }
   for (const file of files) {
     assert.ok(file.path.startsWith(".github/workflows/"))
     assert.ok(file.content.includes("uses: eduardo191-star/opencode-actions@"))

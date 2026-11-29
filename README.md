@@ -17,6 +17,8 @@ click; the bot never pushes during a review.
 | Capability | Trigger | What happens |
 |---|---|---|
 | **PR review** | `pull_request` opened / updated / ready | Inline comments with `suggestion` blocks. Never edits, approves or pushes by default. |
+| **Review replies** | comment on a diff line | Answered in its own thread with the hunk GitHub sends. `/bot fix` commits to the head branch. |
+| **Commit review** | `push` to a tracked branch | Reviews the change and posts it as a commit comment. |
 | **Issue triage** | `issues` opened | Severity, labels, a reproduction verdict and a plan. |
 | **Issue answer** | `/bot answer` | A grounded answer citing `file:line`. |
 | **Issue implementation** | `/bot implement` | Makes the change, commits it, opens a PR. |
