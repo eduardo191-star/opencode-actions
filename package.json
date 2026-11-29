@@ -1,7 +1,7 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
   "name": "@eduardo191labs/opencode-actions",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "description": "GitHub Copilot-equivalent bot for OpenCode: PRs, reviews, issues, workflow autofix, MCP tools and comment commands.",
   "type": "module",
   "license": "MIT",
