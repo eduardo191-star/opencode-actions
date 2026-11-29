@@ -48,7 +48,7 @@ async function main() {
   if (app) {
     const installation = await findInstallation(appClient(app), repo.owner, repo.repo)
     if (!installation) {
-      const slug = process.env.OPENCODE_APP_SLUG ?? "opencode-actions"
+      const slug = process.env.OPENCODE_APP_SLUG ?? "opencode-actions-bot"
       throw new Error(
         `the GitHub App is not installed on ${repo.owner}/${repo.repo}; install it at https://github.com/apps/${slug}/installations/new`,
       )

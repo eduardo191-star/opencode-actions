@@ -305,13 +305,13 @@ three things worth understanding:
 Create the app once:
 
 ```bash
-node scripts/create-app.js --owner <you>
+node scripts/create-app.js --owner <you> --name opencode-actions-bot
 ```
 
 It opens one page, GitHub asks you to confirm, and the app id and private key are
 written as `OPENCODE_APP_ID` and `OPENCODE_APP_PRIVATE_KEY`. Then install it:
 
-<https://github.com/apps/opencode-actions/installations/new>
+<https://github.com/apps/opencode-actions-bot/installations/new>
 
 Pick the account and **All repositories** if new repositories should be covered
 automatically, or a selection if the bot should never touch the rest.
