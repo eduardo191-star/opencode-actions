@@ -764,3 +764,44 @@ test("a branch that exists but is empty is seeded before the pull request", asyn
   assert.ok(!calls.includes("createRef"))
   assert.ok(calls.includes("createPull opencode/issue-6-doenload"))
 })
+
+// --------------------------------------------- a comment is about that branch
+
+// An `issue_comment` delivery carries no `pull_request` object, so the workflow
+// checks out the default branch. Reading `master` to answer a comment about a
+// pull request is reading the wrong code: the diff is empty, or the change is
+// re-applied from scratch.
+test("a comment on a pull request is answered from the pull request's branch", async () => {
+  const { checkoutPullBranch } = await import("../dist/git.js")
+  const { mkdtempSync, writeFileSync } = await import("node:fs")
+  const { execFileSync } = await import("node:child_process")
+  const { tmpdir } = await import("node:os")
+  const { join } = await import("node:path")
+
+  const root = mkdtempSync(join(tmpdir(), "oc-branch-"))
+  const upstream = join(root, "upstream")
+  execFileSync("git", ["init", "-q", "-b", "master", upstream])
+  writeFileSync(join(upstream, "a.txt"), "base\n")
+  execFileSync("git", ["-C", upstream, "add", "-A"])
+  execFileSync("git", ["-C", upstream, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"])
+  execFileSync("git", ["-C", upstream, "checkout", "-qb", "opencode/issue-6"])
+  writeFileSync(join(upstream, "b.txt"), "work\n")
+  execFileSync("git", ["-C", upstream, "add", "-A"])
+  execFileSync("git", ["-C", upstream, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "work"])
+  execFileSync("git", ["-C", upstream, "checkout", "-q", "master"])
+
+  const clone = join(root, "clone")
+  execFileSync("git", ["clone", "-q", upstream, clone])
+
+  const repository = "eduardo191-star/lagos-firmware-re"
+  execFileSync("git", ["-C", clone, "remote", "set-url", "origin", `https://github.com/${repository}.git`])
+
+  // No network: the fetch fails, which is exactly the "cannot switch" path and
+  // must not throw or leave the tree somewhere random.
+  assert.equal(await checkoutPullBranch(clone, repository, "opencode/issue-6"), null)
+  assert.equal(execFileSync("git", ["-C", clone, "rev-parse", "--abbrev-ref", "HEAD"]).toString().trim(), "master")
+
+  // A checkout that is already on the branch is left alone.
+  execFileSync("git", ["-C", clone, "checkout", "-q", "-B", "opencode/issue-6", "origin/opencode/issue-6"])
+  assert.equal(await checkoutPullBranch(clone, repository, "opencode/issue-6"), "opencode/issue-6")
+})

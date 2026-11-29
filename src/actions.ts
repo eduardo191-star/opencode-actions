@@ -26,7 +26,7 @@ import {
   type Finding,
   type ReviewResult,
 } from "./format.js"
-import { assertBranchWrites, assertWorkflowWrites, commitAll, git, isGeneratedArtifact, push, sanitize, state } from "./git.js"
+import { assertBranchWrites, assertWorkflowWrites, checkoutPullBranch, commitAll, git, isGeneratedArtifact, push, sanitize, state } from "./git.js"
 import { helpText, canRun, parseInvocation, type ActorContext } from "./commands.js"
 import { findPullForBranch, implementIssue, issueFromText, prepareWork, workBranch, type PreparedWork } from "./implement.js"
 import { closeLinkedIssues, commentMerge, mergeWithReason, react, REACTIONS, subjectFor } from "./signals.js"
@@ -537,6 +537,20 @@ export async function handleComment(
   },
 ) {
   const { github, repo, config } = ctx
+
+  // A comment on a pull request is about that pull request's code. GitHub does
+  // not include a `pull_request` object in an `issue_comment` delivery, so the
+  // workflow's checkout falls back to the default branch. Correct it before
+  // anything reads the workspace — a diff against `master` is not a diff against
+  // the branch the person is discussing.
+  if (input.kind === "pull_request") {
+    const pull = await github.getPull(repo, input.issueNumber).catch(() => null)
+    if (pull?.head?.ref) {
+      const on = await checkoutPullBranch(ctx.workspace, `${repo.owner}/${repo.repo}`, pull.head.ref).catch(() => null)
+      if (on) ctx.log(`checkout: ${on}`)
+      else ctx.log(`checkout: could not switch to ${pull.head.ref}; reading the default branch`)
+    }
+  }
 
   // `@provider/model#level` and `--model` / `--reasoning` in the message apply
   // to this request only. They are removed before parsing so `@x/y` is never

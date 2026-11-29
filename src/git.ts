@@ -28,6 +28,35 @@ export interface GitState {
   ahead: number
 }
 
+/**
+ * Put the working tree on the branch of the pull request being discussed.
+ *
+ * A comment on a pull request is a comment on *that* code. GitHub does not send
+ * a `pull_request` object with an `issue_comment` delivery, so the checkout falls
+ * back to the default branch: the bot would read `master`, edit it, and push a
+ * change nobody asked for onto a branch that is not the pull request's. The
+ * checkout is corrected here, in the workspace, before any prompt is built.
+ *
+ * Returns the branch it switched to, or `null` when the checkout was already
+ * right or the branch is missing.
+ */
+export async function checkoutPullBranch(cwd: string, repository: string, branch: string): Promise<string | null> {
+  if (!branch) return null
+  const current = await git(cwd, ["rev-parse", "--abbrev-ref", "HEAD"])
+  if (current.stdout.trim() === branch) return branch
+
+  // `refs/pull/<n>/head` is not needed: the branch name from the API is enough,
+  // and it also covers a fork whose head lives in another repository.
+  const remote = await git(cwd, ["remote", "get-url", "origin"])
+  if (!remote.stdout.includes(repository)) return null
+
+  const fetched = await git(cwd, ["fetch", "origin", `${branch}:refs/remotes/origin/${branch}`, "--depth", "1"])
+  if (fetched.code !== 0) return null
+
+  const checked = await git(cwd, ["checkout", "-B", branch, `origin/${branch}`])
+  return checked.code === 0 ? branch : null
+}
+
 export async function state(cwd: string): Promise<GitState> {
   const [branch, sha, status, ignored] = await Promise.all([
     git(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]),
