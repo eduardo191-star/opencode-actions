@@ -26,8 +26,10 @@ import {
   type Finding,
   type ReviewResult,
 } from "./format.js"
-import { assertBranchWrites, assertWorkflowWrites, commitAll, git, push, state } from "./git.js"
+import { assertBranchWrites, assertWorkflowWrites, commitAll, git, push, sanitize, state } from "./git.js"
 import { helpText, canRun, type ActorContext } from "./commands.js"
+import { findPullForBranch, implementIssue, issueFromText, workBranch } from "./implement.js"
+import { closeLinkedIssues, commentMerge, mergeWithReason, react, REACTIONS, subjectFor } from "./signals.js"
 import { reviewThreadPrompt, replyToReviewThread, threadContext, wantsFix } from "./review-thread.js"
 
 export interface Context {
@@ -264,14 +266,15 @@ export async function handleIssue(ctx: Context, number: number, mode: "triage" |
   const parsed = result.resultJson as any
 
   if (mode === "implement" && parsed?.fixable !== false) {
-    const changed = await pushChanges(ctx, compiled.content, {
-      branch: `${bot(config).autofix?.branch_prefix ?? "opencode/"}issue-${number}`,
-      openPr: true,
-      title: `fix: address #${number}`,
-      base: bot(config).base_branch ?? "main",
-      body: parsed?.summary ?? `Implements #${number}.`,
-    })
-    if (changed) return { implemented: true, pr: changed }
+    const done = await implementIssue(
+      { github, repo, config, workspace: ctx.workspace, log: ctx.log },
+      { issueNumber: number, title: issue.title, body: issue.body ?? "", requestId: number },
+      async (implementPrompt) => {
+        const again = await runWithPrompt(ctx, "implement", implementPrompt, compiled.content)
+        return { text: again.text, resultJson: again.resultJson, model: compiled.model, cost: again.cost }
+      },
+    )
+    if (done.pr) return { implemented: true, ...done }
   }
 
   const body =
@@ -357,8 +360,13 @@ export async function handleWorkflowFailure(ctx: Context, runId: number) {
     return { fixable: false, diagnosis: parsed?.diagnosis }
   }
 
+  // The fix lands on a branch named after the failing workflow, the branch and
+  // the commit, so two failures never collide on one branch and re-running the
+  // same failure reuses it.
+  const prefix = bot(config).autofix?.branch_prefix ?? "opencode/autofix-"
+  const slug = `${run.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 30)}-${run.head_branch.replace(/[^a-zA-Z0-9._-]+/g, "-").slice(0, 40)}-${run.head_sha.slice(0, 7)}`
   const changed = await pushChanges(ctx, compiled.content, {
-    branch: bot(config).autofix?.open_pr === false ? run.head_branch : `${bot(config).autofix?.branch_prefix ?? "opencode/autofix-"}${run.head_branch}-${run.head_sha.slice(0, 7)}`,
+    branch: bot(config).autofix?.open_pr === false ? run.head_branch : `${prefix}${slug}`,
     openPr: bot(config).autofix?.open_pr !== false,
     title: parsed.commit_message ?? `ci: fix ${run.name}`,
     base: bot(config).autofix?.open_pr === false ? run.head_branch : (bot(config).base_branch ?? "main"),
@@ -395,6 +403,10 @@ export async function handleComment(
     return { rejected: allowed.reason }
   }
 
+  // The run takes minutes. An acknowledgement at the start is the difference
+  // between "working" and "ignored".
+  await react(github, repo, subjectFor({ number: input.issueNumber, isPull: input.kind === "pull_request" }), REACTIONS.accepted)
+
   if (invocation.command === "help") {
     await github.comment(repo, input.issueNumber, helpText(config))
     return { replied: true }
@@ -407,6 +419,54 @@ export async function handleComment(
 
   if (invocation.command === "merge") {
     return mergePull(ctx, input.issueNumber)
+  }
+
+  if (invocation.command === "rebase") {
+    if (input.kind !== "pull_request") return { skipped: true, reason: "rebase needs a pull request" }
+    return resolveConflicts(ctx, input.issueNumber)
+  }
+
+  if (invocation.command === "sync") {
+    if (input.kind !== "pull_request") return { skipped: true, reason: "sync needs a pull request" }
+    return describePull(ctx, input.issueNumber)
+  }
+
+  // `continue` is the second pass: the same issue, the same branch, one more
+  // attempt. It is what an author types when the first result was close.
+  if (invocation.command === "continue") {
+    if (input.kind !== "pull_request") {
+      // On an issue, continue means "finish the work you started".
+      const issue = await github.getIssue(repo, input.issueNumber)
+      const branch = workBranch(config, input.issueNumber, issue.title)
+      const linked = await findPullForBranch(github, repo, branch)
+      if (!linked) return { skipped: true, reason: "no working branch for this issue yet" }
+      return implementIssue(
+        { github, repo, config, workspace: ctx.workspace, log: ctx.log },
+        { issueNumber: input.issueNumber, title: issue.title, body: `${issue.body ?? ""}\n\n## Follow-up\n\n${invocation.args.join(" ") || "Another pass: finish what the previous run left."}`, requestId: input.issueNumber },
+        async (prompt) => {
+          const again = await runWithPrompt(ctx, "implement", prompt, compiledFor(config, "implement").content)
+          return { text: again.text, resultJson: again.resultJson }
+        },
+      )
+    }
+
+    const pull = await github.getPull(repo, input.issueNumber)
+    const issueNumber = issueFromText(`${pull.head.ref}\n${pull.body ?? ""}`)
+    if (!issueNumber) return { skipped: true, reason: "this pull request has no issue to continue" }
+    const issue = await github.getIssue(repo, issueNumber)
+    return implementIssue(
+      { github, repo, config, workspace: ctx.workspace, log: ctx.log },
+      {
+        issueNumber,
+        title: issue.title,
+        body: `${issue.body ?? ""}\n\n## Follow-up requested on the pull request\n\n${invocation.args.join(" ") || input.body}`,
+        requestId: issueNumber,
+      },
+      async (prompt) => {
+        const again = await runWithPrompt(ctx, "implement", prompt, compiledFor(config, "implement").content)
+        return { text: again.text, resultJson: again.resultJson }
+      },
+    )
   }
 
   if (invocation.command === "close" || invocation.command === "reopen") {
@@ -455,21 +515,32 @@ export async function handleComment(
 
   const result = await runWithPrompt(ctx, mode, prompt, compiled.content)
 
-  if (mode === "implement") {
-    const changed = await pushChanges(ctx, compiled.content, {
-      branch: `${bot(config).autofix?.branch_prefix ?? "opencode/"}cmd-${input.issueNumber}`,
-      openPr: true,
-      title: `feat: ${issue.title.slice(0, 60)}`,
-      base: bot(config).base_branch ?? "main",
-      body: result.text.slice(0, 4000),
-    })
-    if (changed) return { implemented: true, pr: changed.pr }
+  if (invocation.command === "implement") {
+    const done = await implementIssue(
+      { github, repo, config, workspace: ctx.workspace, log: ctx.log },
+      { issueNumber: input.issueNumber, title: issue.title, body: issue.body ?? "", requestId: input.issueNumber },
+      async (implementPrompt) => {
+        const again = await runWithPrompt(ctx, "implement", implementPrompt, compiled.content)
+        return { text: again.text, resultJson: again.resultJson, model: compiled.model, cost: again.cost }
+      },
+    )
+    if (permission(config, "comment") === "allow" && !done.pr) {
+      await github.comment(repo, input.issueNumber, `I could not make the change.
+
+${result.text.slice(0, 4000)}`)
+    }
+    return done
   }
 
   if (permission(config, "comment") === "allow") {
     await github.comment(repo, input.issueNumber, commandReplyBody(config, result.text, { actor: input.actor, command: invocation.command }))
   }
+  await react(github, repo, subjectFor({ number: input.issueNumber, isPull: input.kind === "pull_request" }), REACTIONS.done)
   return { replied: true }
+}
+
+function compiledFor(config: BotConfig, mode: TaskMode) {
+  return compileConfig(config, { mode })
 }
 
 function parseCommandBody(config: BotConfig, body: string) {
@@ -485,8 +556,76 @@ export async function mergePull(ctx: Context, number: number) {
   const gate = isProtected ? permission(config, "merge_protected") : permission(config, "merge_pull_requests")
   if (gate !== "allow") return { rejected: `merge requires bot.permissions.${isProtected ? "merge_protected" : "merge_pull_requests"} = "allow"` }
   if (pull.merged) return { skipped: true, reason: "already merged" }
-  const result = await github.mergePull(repo, number, { merge_method: "squash", commit_title: `${pull.title} (#${number})` })
-  return { merged: true, result }
+
+  const attempt = await mergeWithReason(github, repo, number, "squash")
+  if (!attempt.merged) {
+    // A conflict is actionable, so it is resolved rather than reported. Anything
+    // else (checks, review, policy) is the author's to fix and is said plainly.
+    if (attempt.conflict) {
+      const fixed = await resolveConflicts(ctx, number)
+      if (fixed.resolved) {
+        const retry = await mergeWithReason(github, repo, number, "squash")
+        if (retry.merged) {
+          const closed = await closeLinkedIssues(github, repo, { number, body: pull.body, title: pull.title })
+          await commentMerge(github, repo, number, { sha: retry.sha, method: "squash", issues: closed.closed })
+          return { merged: true, conflictsResolved: true, sha: retry.sha }
+        }
+        return { merged: false, conflictsResolved: true, reason: retry.reason }
+      }
+      if (permission(config, "comment") === "allow") {
+        await github.comment(repo, number, `I could not resolve the conflicts automatically: ${fixed.reason}`)
+      }
+      return { merged: false, reason: fixed.reason }
+    }
+    if (permission(config, "comment") === "allow") await github.comment(repo, number, `I cannot merge this yet: ${attempt.reason}`)
+    return { merged: false, reason: attempt.reason }
+  }
+
+  const closed = await closeLinkedIssues(github, repo, { number, body: pull.body, title: pull.title })
+  await commentMerge(github, repo, number, { sha: attempt.sha, method: "squash", issues: closed.closed })
+  return { merged: true, sha: attempt.sha, closedIssues: closed.closed }
+}
+
+/**
+ * Bring the branch up to date with its base and let the agent settle what git
+ * could not, then push. Git's automatic resolution is trusted first: a conflict
+ * that is only "both sides added a line" does not need a model.
+ */
+export async function resolveConflicts(ctx: Context, number: number) {
+  const { github, repo, config } = ctx
+  if (permission(config, "push_pr_branch") !== "allow") {
+    return { resolved: false, reason: "push_pr_branch is not allowed" }
+  }
+  const pull = await github.getPull(repo, number)
+  const branch = pull.head.ref
+  const base = pull.base.ref
+
+  const fetch = await git(ctx.workspace, ["fetch", "origin", base, branch, "--depth", "50"])
+  if (fetch.code !== 0) return { resolved: false, reason: "could not fetch the branches" }
+
+  await git(ctx.workspace, ["checkout", "-B", branch, `origin/${branch}`])
+  const merge = await git(ctx.workspace, ["merge", "--no-edit", `origin/${base}`])
+  if (merge.code !== 0) {
+    const conflicts = await git(ctx.workspace, ["diff", "--name-only", "--diff-filter=U"])
+    const files = conflicts.stdout.split("\n").filter(Boolean)
+    if (!files.length) return { resolved: false, reason: sanitize(merge.stderr, process.env.GITHUB_TOKEN ?? "").slice(0, 400) }
+
+    const compiled = compileConfig(config, { mode: "commands" })
+    const result = await runWithPrompt(
+      ctx,
+      "commands",
+      `# Task: resolve a merge conflict\n\nThe branch \`${branch}\` conflicts with \`${base}\`. The conflicted files are checked out with conflict markers:\n\n${files.map((f) => `- \`${f}\``).join("\n")}\n\nResolve them so both changes survive. Keep the intent of each side; never delete a change just to make the conflict go away. Remove every conflict marker. Then answer in one short paragraph about what you decided.`,
+      compiled.content,
+    )
+    ctx.log(`conflict resolution: ${result.text.slice(0, 120)}`)
+
+    const left = await git(ctx.workspace, ["diff", "--name-only", "--diff-filter=U"])
+    if (left.stdout.trim()) return { resolved: false, reason: `conflicts remain in ${left.stdout.trim().split("\n").join(", ")}` }
+  }
+
+  const commit = await commitAll(ctx.workspace, `chore: merge ${base} into ${branch}\n\n[skip commits]`, config)
+  if (commit) await git(ctx.workspace, ["push", "origin", `HEAD:refs/heads/${branch}`])
+  return { resolved: true, files: commit?.files.length ?? 0 }
 }
 
 export async function describePull(ctx: Context, number: number) {
@@ -724,6 +863,7 @@ export async function reviewPush(ctx: Context, payload: any) {
     // A commit comment has its own endpoint; the issues endpoint wants a number.
     await github.post(`/repos/${repo.owner}/${repo.repo}/commits/${after}/comments`, { body })
   }
+
   return { reviewed: true, findings: review.findings.length }
 }
 

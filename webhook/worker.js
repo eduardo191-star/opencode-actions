@@ -1,17 +1,25 @@
 /**
  * GitHub App webhook receiver, for Cloudflare Workers (free tier).
  *
- * Why this exists: a new repository has no workflows, so nothing inside it can
- * install the bot. GitHub Actions cannot watch for "a repository was created"
- * from another repository — only an app webhook can. That needs one public URL,
- * and this is the smallest thing that can be one.
+ * Two jobs, and the second is the interesting one.
  *
- * It does one job: verify the signature, and when an installation or its
- * repositories change, dispatch the existing Install workflow. The installer
- * already knows how to discover and write, so it stays the single source of
- * truth and this file never touches a repository directly.
+ * 1. A repository appeared: a new installation, a granted repository, a fork or
+ *    a creation. Dispatch the Install workflow. Nothing inside a brand-new
+ *    repository can install itself, so this has to come from outside.
  *
- * No dependencies, no build step: WebCrypto and fetch are all it uses.
+ * 2. Any other event that the bot acts on: instead of letting GitHub fire a
+ *    workflow for every push, comment and review, the event is routed here and
+ *    this worker decides whether it is worth a runner. GitHub still runs the
+ *    work; Cloudflare is only the trigger.
+ *
+ * The second job is what makes the whole thing cheap. A workflow trigger cannot
+ * say "ignore drafts, own comments, and edits"; a worker can, before a runner is
+ * ever allocated. It also means one workflow file per repository instead of
+ * five, and no per-event YAML to keep in sync.
+ *
+ * Optional by design: without KV bindings the worker still verifies signatures
+ * and dispatches installs. Routing only turns on when the bindings exist, so a
+ * plain deployment keeps working.
  */
 
 const encoder = new TextEncoder()
@@ -71,6 +79,8 @@ export async function appJwt(appId, privateKey, now = Date.now()) {
   return `${header}.${payload}.${base64url(signature)}`
 }
 
+// ---------------------------------------------------------------- decisions
+
 /**
  * Which events mean "a repository needs the bot".
  *
@@ -96,8 +106,100 @@ export function repositoryActionWorthInstalling(action) {
   return ["created", "publicized", "renamed", "transferred", "edited"].includes(action)
 }
 
+/** Where the bot acts, and under which payload `action` it has nothing to do. */
+const IGNORED_ACTIONS = {
+  issue_comment: ["deleted", "edited"],
+  pull_request_review_comment: ["deleted"],
+  pull_request_review: ["dismissed"],
+  issues: ["closed", "labeled", "unlabeled", "assigned", "edited"],
+  pull_request: ["closed", "labeled", "unlabeled", "assigned", "edited", "review_requested"],
+}
+
+/**
+ * Should this event become a run?
+ *
+ * The point of doing this here rather than in the workflow `if:` is cost: a
+ * skipped job still reads the event, and a complex predicate in YAML is hard to
+ * test. Here it is a function with tests, and a "no" returns 204 without ever
+ * touching GitHub Actions.
+ */
+export function routingDecision(event, payload) {
+  const action = payload?.action ?? ""
+  const repo = payload?.repository
+
+  // Work on a side branch is not worth a runner until it becomes a pull request
+  // or reaches the default branch. This is the single biggest saving: a busy
+  // branch would otherwise start a run per push.
+  if (event === "push") {
+    if (payload?.deleted) return { run: false, reason: "branch deleted" }
+    const branch = payload?.ref?.replace("refs/heads/", "")
+    const isDefault = branch && repo?.default_branch && branch === repo.default_branch
+    const isTag = String(payload?.ref ?? "").startsWith("refs/tags/")
+    if (!isDefault && !isTag) return { run: false, reason: `push to ${branch}, not the default branch` }
+    return { run: true, event: "push" }
+  }
+
+  if (event === "pull_request") {
+    if (payload?.pull_request?.draft) return { run: false, reason: "draft" }
+    if (repo?.default_branch && payload?.pull_request?.base?.ref !== repo.default_branch) {
+      return { run: false, reason: "pull request does not target the default branch" }
+    }
+    if (IGNORED_ACTIONS.pull_request.includes(action)) return { run: false, reason: action }
+    return { run: true, event: "pull_request" }
+  }
+
+  if (event === "issue_comment") {
+    if (IGNORED_ACTIONS.issue_comment.includes(action)) return { run: false, reason: action }
+    // The bot answering itself is the classic runaway: one reply, one answer,
+    // one reply. A comment from any bot is never a request.
+    if (payload?.comment?.user?.type === "Bot") return { run: false, reason: "bot's own comment" }
+    const body = String(payload?.comment?.body ?? "")
+    if (!mentionsBot(body)) return { run: false, reason: "no mention or command" }
+    return { run: true, event: "issue_comment" }
+  }
+
+  if (event === "pull_request_review_comment") {
+    if (IGNORED_ACTIONS.pull_request_review_comment.includes(action)) return { run: false, reason: action }
+    if (payload?.comment?.user?.type === "Bot") return { run: false, reason: "bot's own comment" }
+    if (!mentionsBot(String(payload?.comment?.body ?? ""))) return { run: false, reason: "no mention or command" }
+    return { run: true, event: "pull_request_review_comment" }
+  }
+
+  if (event === "issues") {
+    if (IGNORED_ACTIONS.issues.includes(action)) return { run: false, reason: action }
+    return { run: true, event: "issues" }
+  }
+
+  if (event === "workflow_run") {
+    if (payload?.workflow_run?.conclusion !== "failure") return { run: false, reason: "run succeeded" }
+    // The bot's own workflow failing must not trigger itself: one bad config
+    // would otherwise loop until the rate limit stops it.
+    if (String(payload?.workflow_run?.name ?? "").toLowerCase() === "opencode") return { run: false, reason: "the bot's own workflow" }
+    return { run: true, event: "workflow_run" }
+  }
+
+  if (event === "pull_request_review") {
+    if (IGNORED_ACTIONS.pull_request_review.includes(action)) return { run: false, reason: action }
+    if (!mentionsBot(String(payload?.review?.body ?? ""))) return { run: false, reason: "no mention" }
+    return { run: true, event: "pull_request_review" }
+  }
+
+  return { run: false, reason: `event ${event} is not handled` }
+}
+
+/** A `/command` or an `@mention`, the two ways a person addresses the bot. */
+export function mentionsBot(body) {
+  if (!body) return false
+  // Code blocks are not requests: a review comment quoting the docs is not a
+  // command, and neither is an example in a bug report.
+  const clean = body.replace(/```[\s\S]*?```/g, "")
+  return /(^|\s)\/(bot|oc)\b/i.test(clean) || /(^|\s)@[a-z0-9-]*(bot|opencode)/i.test(clean)
+}
+
+// ---------------------------------------------------------------- GitHub I/O
+
 async function github(path, jwt, options = {}) {
-  const response = await fetch(`https://api.github.com${path}`, {
+  return fetch(`https://api.github.com${path}`, {
     ...options,
     headers: {
       accept: "application/vnd.github+json",
@@ -107,33 +209,118 @@ async function github(path, jwt, options = {}) {
       ...options.headers,
     },
   })
-  return response
 }
 
 /**
- * Ask the Install workflow to run.
+ * Ask a workflow to run.
  *
  * The token comes from the installation that covers the target repository, not
  * from the installation in the payload: an owner may have several installations
- * and the one triggered here might not include the bot's own repository.
+ * and the one triggered here might not include the repository to dispatch to.
  */
-export async function dispatchInstall(env, reason) {
+export async function dispatch(env, repo, eventType, payload) {
   const jwt = await appJwt(env.APP_ID, env.APP_PRIVATE_KEY)
-  const installation = await github(`/repos/${env.TARGET_REPO}/installation`, jwt)
+  const installation = await github(`/repos/${repo}/installation`, jwt)
   if (!installation.ok) {
-    return { ok: false, status: installation.status, error: `no installation covers ${env.TARGET_REPO}` }
+    return { ok: false, status: installation.status, error: `no installation covers ${repo}` }
   }
   const { id } = await installation.json()
   const token = await github(`/app/installations/${id}/access_tokens`, jwt, { method: "POST" })
   if (!token.ok) return { ok: false, status: token.status, error: "could not mint an installation token" }
   const { token: value } = await token.json()
 
-  const dispatch = await github(`/repos/${env.TARGET_REPO}/dispatches`, value, {
+  const response = await github(`/repos/${repo}/dispatches`, value, {
     method: "POST",
-    body: JSON.stringify({ event_type: "install-requested", client_payload: { reason } }),
+    body: JSON.stringify({ event_type: eventType, client_payload: payload }),
   })
-  return { ok: dispatch.ok, status: dispatch.status, error: dispatch.ok ? undefined : await dispatch.text() }
+  return { ok: response.ok, status: response.status, error: response.ok ? undefined : await response.text() }
 }
+
+/**
+ * Hand the raw event to the workflow as a client payload.
+ *
+ * `client_payload` is capped at 64 KB, and GitHub's own payloads are usually
+ * small, but a large diff or a long body can exceed it. The fields the bot reads
+ * are kept and the rest is dropped rather than failing the delivery.
+ */
+export function trimPayload(event, payload) {
+  const keep = {
+    action: payload.action,
+    number: payload.number,
+    notification_setting: payload.notification_setting,
+    repository: payload.repository && {
+      name: payload.repository.name,
+      full_name: payload.repository.full_name,
+      default_branch: payload.repository.default_branch,
+      owner: payload.repository.owner && { login: payload.repository.owner.login },
+    },
+    issue: payload.issue && {
+      number: payload.issue.number,
+      title: payload.issue.title,
+      body: String(payload.issue.body ?? "").slice(0, 8000),
+      state: payload.issue.state,
+      user: payload.issue.user && { login: payload.issue.user.login, type: payload.issue.user.type },
+      pull_request: payload.issue.pull_request ? {} : undefined,
+      labels: (payload.issue.labels ?? []).map((label) => ({ name: label.name ?? label })),
+    },
+    pull_request: payload.pull_request && {
+      number: payload.pull_request.number,
+      title: payload.pull_request.title,
+      body: String(payload.pull_request.body ?? "").slice(0, 8000),
+      draft: payload.pull_request.draft,
+      state: payload.pull_request.state,
+      merged: payload.pull_request.merged,
+      user: payload.pull_request.user && { login: payload.pull_request.user.login, type: payload.pull_request.user.type },
+      base: { ref: payload.pull_request.base?.ref },
+      head: {
+        ref: payload.pull_request.head?.ref,
+        sha: payload.pull_request.head?.sha,
+        repo: payload.pull_request.head?.repo && { full_name: payload.pull_request.head.repo.full_name },
+      },
+    },
+    comment: payload.comment && {
+      id: payload.comment.id,
+      body: String(payload.comment.body ?? "").slice(0, 8000),
+      path: payload.comment.path,
+      line: payload.comment.line,
+      original_line: payload.comment.original_line,
+      diff_hunk: payload.comment.diff_hunk,
+      in_reply_to_id: payload.comment.in_reply_to_id,
+      user: payload.comment.user && { login: payload.comment.user.login, type: payload.comment.user.type },
+    },
+    review: payload.review && {
+      id: payload.review.id,
+      body: String(payload.review.body ?? "").slice(0, 8000),
+      state: payload.review.state,
+      user: payload.review.user && { login: payload.review.user.login, type: payload.review.user.type },
+    },
+    workflow_run: payload.workflow_run && {
+      id: payload.workflow_run.id,
+      name: payload.workflow_run.name,
+      conclusion: payload.workflow_run.conclusion,
+      head_branch: payload.workflow_run.head_branch,
+      head_sha: payload.workflow_run.head_sha,
+      html_url: payload.workflow_run.html_url,
+      pull_requests: (payload.workflow_run.pull_requests ?? []).map((pr) => ({ number: pr.number })),
+    },
+    ref: payload.ref,
+    before: payload.before,
+    after: payload.after,
+    deleted: payload.deleted,
+    commits: (payload.commits ?? []).slice(-20).map((commit) => ({
+      id: commit.id,
+      message: String(commit.message ?? "").slice(0, 1000),
+      url: commit.url,
+      author: commit.author && { name: commit.author.name },
+    })),
+    pusher: payload.pusher && { name: payload.pusher.name },
+  }
+
+  // `undefined` keys are dropped by JSON.stringify, so the shape stays small.
+  return JSON.parse(JSON.stringify({ event, payload: keep }))
+}
+
+// ---------------------------------------------------------------- handler
 
 export default {
   async fetch(request, env) {
@@ -146,7 +333,7 @@ export default {
     if (!valid) return new Response("invalid signature", { status: 401 })
 
     const event = request.headers.get("x-github-event") ?? ""
-    if (!shouldInstall(event)) return new Response(null, { status: 204 })
+    const delivery = request.headers.get("x-github-delivery") ?? ""
 
     let payload = {}
     try {
@@ -155,24 +342,43 @@ export default {
       return new Response("invalid json", { status: 400 })
     }
 
-    // `repository` and `push` fire constantly for unrelated reasons; only a
-    // lifecycle change is worth a run.
-    if (event === "repository" && !repositoryActionWorthInstalling(payload.action)) {
-      return new Response(null, { status: 204 })
-    }
-    if (event === "push" && payload.deleted) return new Response(null, { status: 204 })
+    const repo = payload.repository?.full_name ?? env.TARGET_REPO
 
-    const reason = `${event}:${payload.action ?? "n/a"}`
-    try {
-      const result = await dispatchInstall(env, reason)
-      if (!result.ok) {
-        console.error(`dispatch failed: ${result.error}`)
-        return Response.json({ ok: false, reason, error: result.error }, { status: 502 })
+    // 1. A repository needs the bot installed.
+    if (shouldInstall(event)) {
+      if (event === "repository" && !repositoryActionWorthInstalling(payload.action)) {
+        return new Response(null, { status: 204 })
       }
-      return Response.json({ ok: true, reason }, { status: 202 })
+      try {
+        const result = await dispatch(env, env.TARGET_REPO ?? repo, "install-requested", {
+          reason: `${event}:${payload.action ?? "n/a"}`,
+          repository: repo,
+        })
+        if (!result.ok) {
+          console.error(`install dispatch failed: ${result.error}`)
+          return Response.json({ ok: false, event, error: result.error }, { status: 502 })
+        }
+        return Response.json({ ok: true, dispatched: "install-requested", repository: repo }, { status: 202 })
+      } catch (error) {
+        console.error(`install dispatch error: ${error.message}`)
+        return Response.json({ ok: false, event, error: error.message }, { status: 500 })
+      }
+    }
+
+    // 2. An event the bot acts on. The decision happens here, before a runner.
+    const decision = routingDecision(event, payload)
+    if (!decision.run) return new Response(null, { status: 204, headers: { "x-opencode-skip": decision.reason ?? "" } })
+
+    try {
+      const result = await dispatch(env, repo, "bot-event", { ...trimPayload(event, payload), delivery })
+      if (!result.ok) {
+        console.error(`event dispatch failed: ${result.error}`)
+        return Response.json({ ok: false, event, error: result.error }, { status: 502 })
+      }
+      return Response.json({ ok: true, dispatched: "bot-event", event: decision.event, repository: repo }, { status: 202 })
     } catch (error) {
-      console.error(`webhook error: ${error.message}`)
-      return Response.json({ ok: false, reason, error: error.message }, { status: 500 })
+      console.error(`event dispatch error: ${error.message}`)
+      return Response.json({ ok: false, event, error: error.message }, { status: 500 })
     }
   },
 }

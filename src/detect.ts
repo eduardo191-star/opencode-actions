@@ -198,9 +198,16 @@ export const APP_CREDENTIAL_WITH = [
 ].join("\n")
 
 /**
- * The set of workflows the installer writes into a repository. Each one is
- * narrow: it only runs on its own event, so a repository with a busy PR queue
- * does not spend runners on unrelated events.
+ * The one workflow the installer writes into a repository.
+ *
+ * A single file, because every event shares the same runner, the same checkout
+ * and the same action: five files meant five copies of that boilerplate, five
+ * places to update, and five chances to disagree. GitHub bills per job, not per
+ * file, so one workflow with one job and one event matrix spends exactly the
+ * same minutes and is far easier to reason about.
+ *
+ * Every trigger is on the default branch or on a pull request that targets it.
+ * Work on a side branch costs nothing until it becomes a pull request.
  */
 export interface WorkflowFile {
   path: string
@@ -217,173 +224,86 @@ export function workflowTemplates(options: {
 }): WorkflowFile[] {
   const actionRef = options.actionRef ?? "v0"
   const configRef = options.configRef ?? "main"
-  const model = options.model ?? "free-pi/deepseek-v4.1-flash#max"
   const plugins = options.plugins ?? "@eduardo191labs/opencode-free-pi@latest"
-
-  const writePerms = workflowPermissions({ contents: "write" })
-  const readPerms = workflowPermissions({ contents: "read" })
 
   const common = `          config-repo: ${options.configRepo}
           config-ref: ${configRef}
           plugins: '${plugins}'`
 
-  const watchdog = `concurrency:
-  group: opencode-\${{ github.workflow }}-\${{ github.ref }}
-  cancel-in-progress: true
-`
-
+  // Two ways in, one job.
+  //
+  //  - `repository_dispatch` of type `bot-event`: the Cloudflare Worker in
+  //    `webhook/` already received the event, decided it was worth a runner and
+  //    forwarded the payload. This path exists so the decision happens before a
+  //    runner is allocated.
+  //  - The native triggers remain for a deployment without the worker. Each is
+  //    limited to the default branch or a pull request targeting it, so
+  //    side-branch work costs nothing.
+  //
+  // There is exactly one job, so one runner per accepted event, and no step that
+  // re-implements what the CLI already does: the payload file is handed straight
+  // to the action, which unwraps the forwarded shape.
   return [
     {
-      path: ".github/workflows/opencode-review.yml",
-      content: `name: OpenCode Review
+      path: ".github/workflows/opencode.yml",
+      content: `name: OpenCode
 on:
+  repository_dispatch:
+    types: [bot-event]
   pull_request:
+    branches: [main, master]
     types: [opened, synchronize, reopened, ready_for_review]
-
-permissions:
-${readPerms}
-
-${watchdog}
-jobs:
-  review:
-    if: github.event.pull_request.draft == false
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          ref: \${{ github.event.pull_request.head.sha }}
-      - uses: eduardo191-star/opencode-actions@${actionRef}
-        with:
-          event: pull_request
-          github-token: \${{ secrets.GITHUB_TOKEN }}
-${common}
-${APP_CREDENTIAL_WITH}
-        env:
-          FREEPI_JWT: \${{ secrets.FREEPI_JWT }}
-`,
-    },
-    {
-      path: ".github/workflows/opencode-commands.yml",
-      content: `name: OpenCode Commands
-on:
   issue_comment:
     types: [created]
-
-permissions:
-${writePerms}
-
-${watchdog}
-jobs:
-  command:
-    if: |
-      startsWith(github.event.comment.body, '/bot') ||
-      contains(github.event.comment.body, '\\n/bot')
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: \${{ github.event.issue.pull_request && format('refs/pull/{0}/head', github.event.issue.number) || github.event.repository.default_branch }}
-          fetch-depth: 0
-      - uses: eduardo191-star/opencode-actions@${actionRef}
-        with:
-          event: issue_comment
-          github-token: \${{ secrets.GITHUB_TOKEN }}
-${common}
-${APP_CREDENTIAL_WITH}
-        env:
-          FREEPI_JWT: \${{ secrets.FREEPI_JWT }}
-`,
-    },
-    {
-      path: ".github/workflows/opencode-commits.yml",
-      content: `name: OpenCode Commits
-on:
-  push:
-    branches: [main, master]
-
-permissions:
-${writePerms}
-
-jobs:
-  commits:
-    if: |
-      github.event.deleted == false &&
-      !contains(github.event.head_commit.message, '[skip commits]') &&
-      !startsWith(github.event.head_commit.message, 'chore(install)')
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: eduardo191-star/opencode-actions@${actionRef}
-        with:
-          event: push
-          github-token: \${{ secrets.GITHUB_TOKEN }}
-${common}
-${APP_CREDENTIAL_WITH}
-        env:
-          FREEPI_JWT: \${{ secrets.FREEPI_JWT }}
-`,
-    },
-    {
-      path: ".github/workflows/opencode-comments.yml",
-      content: `name: OpenCode Comments
-on:
   pull_request_review_comment:
     types: [created]
-
-permissions:
-${writePerms}
-
-${watchdog}
-jobs:
-  comment:
-    if: |
-      contains(github.event.comment.body, '/bot') ||
-      contains(github.event.comment.body, '/oc') ||
-      contains(github.event.comment.body, '@bot') ||
-      contains(github.event.comment.body, '@opencode') ||
-      contains(github.event.comment.body, 'opencode-actions-bot-new')
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: \${{ github.event.pull_request.head.sha }}
-          fetch-depth: 0
-      - uses: eduardo191-star/opencode-actions@${actionRef}
-        with:
-          event: pull_request_review_comment
-          github-token: \${{ secrets.GITHUB_TOKEN }}
-${common}
-${APP_CREDENTIAL_WITH}
-        env:
-          FREEPI_JWT: \${{ secrets.FREEPI_JWT }}
-`,
-    },
-    {
-      path: ".github/workflows/opencode-issues.yml",
-      content: `name: OpenCode Issues
-on:
   issues:
-    types: [opened, reopened]
+    types: [opened]
+  workflow_run:
+    workflows: ["*"]
+    types: [completed]
 
 permissions:
-${writePerms}
+${workflowPermissions({ contents: "write" })}
+
+concurrency:
+  # One run per pull request or issue thread; a newer one replaces the older.
+  group: opencode-\${{ github.event.client_payload.payload.pull_request.number || github.event.pull_request.number || github.event.issue.number || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
-  triage:
-    if: github.event.issue.author_association != 'NONE'
+  bot:
+    name: \${{ github.event.client_payload.event || github.event_name }}
     runs-on: ubuntu-latest
+    # A draft is not ready, a bot comment is not a request, a successful run
+    # needs no autofix. The worker filters most of this; repeating it keeps a
+    # deployment without the worker behaving the same.
+    if: |
+      github.event_name == 'repository_dispatch' ||
+      (github.event_name == 'pull_request' && github.event.pull_request.draft == false) ||
+      (github.event_name == 'issue_comment' && github.event.comment.user.type != 'Bot') ||
+      (github.event_name == 'pull_request_review_comment' && github.event.comment.user.type != 'Bot') ||
+      github.event_name == 'issues' ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.name != 'OpenCode')
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: \${{ github.event.client_payload.payload.pull_request.head.sha || github.event.client_payload.payload.workflow_run.head_sha || github.event.pull_request.head.sha || github.event.issue.pull_request && format('refs/pull/{0}/head', github.event.issue.number) || github.event.workflow_run.head_sha || github.event.repository.default_branch }}
           fetch-depth: 0
+
+      # The forwarded payload is written to a file so the CLI reads one shape
+      # from one path. It unwraps \`{ event, payload }\` itself.
+      - name: Write the forwarded payload
+        if: github.event_name == 'repository_dispatch'
+        env:
+          FORWARDED: \${{ toJSON(github.event.client_payload) }}
+        run: printf '%s' "$FORWARDED" > "$RUNNER_TEMP/event.json"
+
       - uses: eduardo191-star/opencode-actions@${actionRef}
         with:
-          event: issues
-          mode: issues
+          event: \${{ github.event.client_payload.event || github.event_name }}
           github-token: \${{ secrets.GITHUB_TOKEN }}
+          payload: \${{ github.event_name == 'repository_dispatch' && format('{0}/event.json', runner.temp) || '' }}
 ${common}
 ${APP_CREDENTIAL_WITH}
         env:
@@ -391,8 +311,4 @@ ${APP_CREDENTIAL_WITH}
 `,
     },
   ]
-}
-
-export function repoFromEnvOr(o?: RepoRef): RepoRef {
-  return o ?? repoFromEnv()
 }

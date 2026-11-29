@@ -188,6 +188,8 @@ export interface BotLayer {
   emoji?: string
   /** Base branch for autofix PRs and issue implementations. */
   base_branch?: string
+  /** Prefix for the branch that carries an issue implementation. */
+  work_branch_prefix?: string
   /** Master switch for any write operation. */
   write?: boolean
   /** Branches that count as protected for `merge_protected`. */
@@ -384,7 +386,7 @@ export function bot(config: BotConfig): BotLayer {
 }
 
 export function feature(config: BotConfig, key: keyof FeatureToggles): boolean {
-  return config.bot?.features?.[key] ?? false
+  return config.bot?.features?.[key] === true
 }
 
 export function permission(config: BotConfig, key: keyof BotPermissions): GitHubPermission {

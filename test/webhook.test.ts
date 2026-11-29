@@ -1,7 +1,14 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { createHmac } from "node:crypto"
-import worker, { verifySignature, shouldInstall, appJwt, repositoryActionWorthInstalling } from "../webhook/worker.js"
+import worker, {
+  verifySignature,
+  shouldInstall,
+  appJwt,
+  repositoryActionWorthInstalling,
+  routingDecision,
+  mentionsBot,
+} from "../webhook/worker.js"
 
 const SECRET = "s3cret"
 
@@ -64,12 +71,93 @@ test("an unsigned request is refused before the payload is parsed", async () => 
   assert.equal(response.status, 401)
 })
 
-test("an unrelated event is acknowledged without doing anything", async () => {
-  const body = JSON.stringify({ action: "opened" })
-  const response = await worker.fetch(request(body, { "x-hub-signature-256": signature(body), "x-github-event": "pull_request" }), {
-    WEBHOOK_SECRET: SECRET,
+// The routing decision is the reason the worker exists: it happens before a
+// runner is allocated, so a "no" here saves the whole job.
+const repo = { default_branch: "main", full_name: "o/r" }
+
+test("a draft pull request does not start a runner", () => {
+  const decision = routingDecision("pull_request", {
+    action: "opened",
+    repository: repo,
+    pull_request: { draft: true, base: { ref: "main" } },
   })
-  assert.equal(response.status, 204)
+  assert.equal(decision.run, false)
+  assert.equal(decision.reason, "draft")
+})
+
+test("a pull request to a side branch does not start a runner", () => {
+  const decision = routingDecision("pull_request", {
+    action: "opened",
+    repository: repo,
+    pull_request: { draft: false, base: { ref: "release/2" } },
+  })
+  assert.equal(decision.run, false)
+  assert.match(String(decision.reason), /default branch/)
+})
+
+test("a ready pull request to the default branch runs", () => {
+  const decision = routingDecision("pull_request", {
+    action: "synchronize",
+    repository: repo,
+    pull_request: { draft: false, base: { ref: "main" } },
+  })
+  assert.equal(decision.run, true)
+})
+
+// This is the single biggest saving: without it every commit on every branch
+// would start a review.
+test("a push to a side branch does not start a runner", () => {
+  const decision = routingDecision("push", { repository: repo, ref: "refs/heads/feature/x", commits: [] })
+  assert.equal(decision.run, false)
+  assert.match(String(decision.reason), /not the default branch/)
+})
+
+test("a push to the default branch runs", () => {
+  assert.equal(routingDecision("push", { repository: repo, ref: "refs/heads/main", commits: [] }).run, true)
+})
+
+// Without this the bot answers its own replies forever.
+test("a bot's own comment never starts a run", () => {
+  const decision = routingDecision("issue_comment", {
+    action: "created",
+    repository: repo,
+    comment: { body: "/bot review", user: { type: "Bot" } },
+  })
+  assert.equal(decision.run, false)
+  assert.equal(decision.reason, "bot's own comment")
+})
+
+test("a comment with no mention is ignored, a mention runs", () => {
+  const plain = { action: "created", repository: repo, comment: { body: "looks good to me", user: { type: "User" } } }
+  assert.equal(routingDecision("issue_comment", plain).run, false)
+
+  const mentioned = { ...plain, comment: { body: "@opencode review this", user: { type: "User" } } }
+  assert.equal(routingDecision("issue_comment", mentioned).run, true)
+})
+
+// A command inside a code block is documentation, not a request.
+test("a command inside a code block does not count", () => {
+  assert.equal(mentionsBot("```\n/bot review\n```"), false)
+  assert.equal(mentionsBot("/bot review"), true)
+  assert.equal(mentionsBot("hey @opencode-bot-new explain this"), true)
+})
+
+test("the bot's own workflow failing does not trigger the bot", () => {
+  const decision = routingDecision("workflow_run", {
+    action: "completed",
+    repository: repo,
+    workflow_run: { conclusion: "failure", name: "OpenCode" },
+  })
+  assert.equal(decision.run, false)
+})
+
+test("a different workflow failing does trigger the autofix", () => {
+  const decision = routingDecision("workflow_run", {
+    action: "completed",
+    repository: repo,
+    workflow_run: { conclusion: "failure", name: "CI" },
+  })
+  assert.equal(decision.run, true)
 })
 
 test("a get request is refused", async () => {

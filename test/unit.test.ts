@@ -11,6 +11,8 @@ import { detectStack, workflowTemplates } from "../dist/detect.js"
 import { reviewThreadPrompt, wantsFix } from "../dist/review-thread.js"
 import { botMentioned } from "../dist/actions.js"
 import { appJwt, appCredentialsFromEnv } from "../dist/app-auth.js"
+import { workBranch, issueFromText } from "../dist/implement.js"
+import { REACTIONS } from "../dist/signals.js"
 
 // A configuration file is user input: a parse bug silently changes bot behaviour,
 // so the parser gets real fixtures rather than round-trip assertions.
@@ -244,12 +246,18 @@ test("falls back to unknown for an unrecognised repository", () => {
 
 test("workflow templates are valid and self-consistent", () => {
   const files = workflowTemplates({ configRepo: "owner/config", model: "free-pi/x" })
-  // One workflow per event: a repository only pays for the events it uses.
-  assert.equal(files.length, 5)
-  const paths = files.map((file) => file.path).join(" ")
-  for (const event of ["review", "commands", "comments", "commits", "issues"]) {
-    assert.ok(paths.includes(event), `missing a workflow for ${event}`)
+  // One file, one job. Five files meant five copies of the same checkout and
+  // five places to update; GitHub bills per job, not per file.
+  assert.equal(files.length, 1)
+  assert.equal(files[0]!.path, ".github/workflows/opencode.yml")
+
+  // Every event the bot acts on is a trigger of that one file.
+  const content = files[0]!.content
+  for (const event of ["pull_request", "issue_comment", "pull_request_review_comment", "issues", "workflow_run"]) {
+    assert.ok(content.includes(event), `missing the ${event} trigger`)
   }
+  // One job, so one runner per event.
+  assert.equal((content.match(/^jobs:/gm) ?? []).length, 1)
   for (const file of files) {
     assert.ok(file.path.startsWith(".github/workflows/"))
     assert.ok(file.content.includes("uses: eduardo191-star/opencode-actions@"))
@@ -388,4 +396,32 @@ test("every workflow grants the scopes the bot's features need", () => {
       assert.ok(block.includes("contents: write"), `${file.path} needs to write`)
     }
   }
+})
+
+// ------------------------------------------------------ the Copilot workflow
+
+// A branch name has to be stable across runs, or a second pass creates a second
+// branch and a second pull request for one issue.
+test("workBranch is stable and identifies the issue", () => {
+  const name = workBranch(DEFAULT_CONFIG, 42, "Fix the Retry Loop!")
+  assert.equal(name, "opencode/issue-42-fix-the-retry-loop")
+  assert.equal(workBranch(DEFAULT_CONFIG, 42, "Fix the Retry Loop!"), name)
+  assert.match(name, /^opencode\/issue-42/)
+})
+
+test("workBranch drops a title that is all punctuation", () => {
+  assert.equal(workBranch(DEFAULT_CONFIG, 7, "!!! ???"), "opencode/issue-7")
+})
+
+test("issueFromText finds the issue a branch or body belongs to", () => {
+  assert.equal(issueFromText("opencode/issue-15-null-check"), 15)
+  assert.equal(issueFromText("Closes #88"), 88)
+  assert.equal(issueFromText("Fixes #3 and Refs #4"), 3)
+  assert.equal(issueFromText("no reference here"), null)
+})
+
+// The reaction set GitHub accepts is fixed; an invented name is a 422.
+test("reaction names are from GitHub's allowed set", () => {
+  const allowed = new Set(["+1", "-1", "laugh", "confused", "heart", "hooray", "rocket", "eyes"])
+  for (const name of Object.values(REACTIONS)) assert.ok(allowed.has(name), name)
 })

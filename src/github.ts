@@ -185,7 +185,10 @@ export class GitHub {
     number: number,
     input: { commit_title?: string; commit_message?: string; merge_method?: "merge" | "squash" | "rebase" },
   ) {
-    return this.put(`/repos/${ref.owner}/${ref.repo}/pulls/${number}/merge`, input)
+    return this.put<{ merged: boolean; sha: string; message?: string }>(
+      `/repos/${ref.owner}/${ref.repo}/pulls/${number}/merge`,
+      input,
+    )
   }
 
   /** Create a review, optionally with inline comments and a request-changes verdict. */
@@ -286,6 +289,10 @@ export interface PullRequest {
   changed_files: number
   additions: number
   deletions: number
+  /** Null while GitHub is still computing it. */
+  mergeable?: boolean | null
+  mergeable_state?: string
+  merge_commit_sha?: string | null
 }
 
 export interface PullFile {

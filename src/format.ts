@@ -3,6 +3,8 @@ import { bot } from "./config.js"
 
 const SEVERITY_ORDER = ["critical", "high", "medium", "low", "info"] as const
 export type Severity = (typeof SEVERITY_ORDER)[number]
+/** The plain-language name for the scale: critical, high, medium, low, info. */
+export type SemanticSeverity = Severity
 
 export function severityRank(severity: string) {
   const index = SEVERITY_ORDER.indexOf(severity as Severity)

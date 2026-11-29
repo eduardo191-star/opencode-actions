@@ -147,10 +147,20 @@ async function main() {
   process.stdout.write(JSON.stringify(result ?? { ok: true }) + "\n")
 }
 
+/**
+ * Read the event payload.
+ *
+ * Two shapes reach this function: GitHub's native payload, and the one the
+ * Cloudflare worker forwards, which is `{ event, payload }`. Unwrapping here
+ * means the workflow can pass the file as-is and no step needs a JSON parser of
+ * its own: one parser, one schema, one place to fix a bug.
+ */
 async function readPayload(path?: string) {
   const file = path ?? process.env.GITHUB_EVENT_PATH
   if (!file || !existsSync(file)) return null
-  return JSON.parse(await readFile(file, "utf8"))
+  const data = JSON.parse(await readFile(file, "utf8"))
+  if (data && typeof data === "object" && "payload" in data && "event" in data) return data.payload
+  return data
 }
 
 function parseArgs(argv: string[]): CliOptions {
