@@ -131,14 +131,16 @@ async function main() {
     return
   }
 
-  const payload = await readPayload(options.payload)
-  if (!payload) {
+  const read = await readPayload(options.payload)
+  if (!read) {
     log("no event payload found; set GITHUB_EVENT_PATH or pass --payload")
     process.exitCode = 1
     return
   }
+  const { payload, intent } = read
 
   log(`event: ${options.event} (action: ${payload.action ?? "n/a"})`)
+  if (intent) log(`triage: ${intent.intent}${intent.reason ? ` (${intent.reason})` : ""}`)
   // The banner lives outside the run's fold. In github mode the renderer opens a
   // `::group::`, so it is closed immediately: an unclosed group would swallow
   // every later line of the job into the banner.
@@ -153,7 +155,7 @@ async function main() {
     return
   }
 
-  const result = await dispatch(ctx, options.event, payload)
+  const result = await dispatch(ctx, options.event, payload, intent)
   process.stdout.write(JSON.stringify(result ?? { ok: true }) + "\n")
 }
 
@@ -165,12 +167,18 @@ async function main() {
  * means the workflow can pass the file as-is and no step needs a JSON parser of
  * its own: one parser, one schema, one place to fix a bug.
  */
-async function readPayload(path?: string) {
+async function readPayload(path?: string): Promise<{ payload: any; intent?: { intent: string; reason?: string } } | null> {
   const file = path ?? process.env.GITHUB_EVENT_PATH
   if (!file || !existsSync(file)) return null
   const data = JSON.parse(await readFile(file, "utf8"))
-  if (data && typeof data === "object" && "payload" in data && "event" in data) return data.payload
-  return data
+
+  // The forwarded shape. `intent` is the Cloudflare worker's triage decision:
+  // it read the event and said what it wants, so the run uses that instead of
+  // deriving it again from the payload.
+  if (data && typeof data === "object" && "payload" in data && "event" in data) {
+    return { payload: data.payload, intent: data.intent ?? undefined }
+  }
+  return { payload: data }
 }
 
 function parseArgs(argv: string[]): CliOptions {

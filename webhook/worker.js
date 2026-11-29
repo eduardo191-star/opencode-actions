@@ -24,6 +24,7 @@
 
 import { DeliveryGuard } from "./delivery-guard.js"
 import { TokenCache } from "./token-cache.js"
+import { triage } from "./triage.js"
 
 export { DeliveryGuard, TokenCache }
 
@@ -491,6 +492,7 @@ export default {
           dedupe: Boolean(env.DELIVERY_GUARD),
           tokenCache: Boolean(env.TOKEN_CACHE),
           routing: true,
+          classify: Boolean(env.AI) && env.AI_CLASSIFY !== "off",
         },
       })
     }
@@ -565,15 +567,32 @@ export default {
     // it arrives even when the dispatch below is slow or fails.
     const ack = await acknowledge(env, repo, payload)
 
+    // 2b. Say what the event wants, here, so the runner does not have to decide.
+    // Rules answer most comments; a small model answers the rest. `null` means
+    // the CLI decides, which is the behaviour before this existed.
+    const intent = await triage(env, event, payload, { useModel: env.AI_CLASSIFY !== "off" })
+
     try {
-      const result = await dispatch(env, repo, "bot-event", { ...trimPayload(event, payload), delivery })
+      const result = await dispatch(env, repo, "bot-event", {
+        ...trimPayload(event, payload),
+        delivery,
+        intent: intent ?? undefined,
+      })
       if (!result.ok) {
         console.error(`event dispatch failed: ${result.error}`)
         await releaseDelivery(env, delivery)
         return Response.json({ ok: false, event, error: result.error }, { status: 502 })
       }
       return Response.json(
-        { ok: true, dispatched: "bot-event", event: decision.event, repository: repo, acknowledged: ack.acknowledged },
+        {
+          ok: true,
+          dispatched: "bot-event",
+          event: decision.event,
+          repository: repo,
+          acknowledged: ack.acknowledged,
+          intent: intent?.intent ?? "decided-by-runner",
+          reason: intent?.reason,
+        },
         { status: 202 },
       )
     } catch (error) {

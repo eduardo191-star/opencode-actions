@@ -954,7 +954,16 @@ export type EventName =
   | "issues"
 
 /** Route a decoded GitHub event to the matching handler. */
-export async function dispatch(ctx: Context, event: EventName, payload: any) {
+/**
+ * Run the handler for an event.
+ *
+ * `triage` is the worker's decision, when there is one. It is a hint, never a
+ * substitute: the switch still owns what the event means, so a stale or wrong
+ * intent cannot make an event do something it could not do before. What it saves
+ * is the second guess — an issue whose text reads as a question skips writing a
+ * branch, and one that reads as a change goes straight to the implementer.
+ */
+export async function dispatch(ctx: Context, event: EventName, payload: any, triage?: { intent: string; reason?: string }) {
   switch (event) {
     case "pull_request": {
       const action = payload.action
@@ -982,7 +991,13 @@ export async function dispatch(ctx: Context, event: EventName, payload: any) {
       // left a diagnosis and no branch. Assigning is the same request made
       // again, so a report someone had to hand over behaves identically.
       if (payload.action === "assigned") return assignedToBot(ctx, payload)
-      if (payload.action === "opened") return handleIssue(ctx, payload.issue.number, "implement")
+      if (payload.action === "opened") {
+        // The worker read the issue and said what it wants. A question gets a
+        // written answer; a change gets a branch and a pull request. Without a
+        // decision the default is to implement, which is the Copilot flow.
+        const mode = triage?.intent === "answer" ? "answer" : triage?.intent === "triage" ? "triage" : "implement"
+        return handleIssue(ctx, payload.issue.number, mode)
+      }
       if (payload.action === "reopened") return handleIssue(ctx, payload.issue.number, "triage")
       return { skipped: true }
     }

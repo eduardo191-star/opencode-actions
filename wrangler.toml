@@ -19,6 +19,12 @@ APP_SLUG = "opencode-actions-bot-new"
 APP_ID = "5976398"
 TARGET_REPO = "eduardo191-star/opencode-actions"
 
+# Workers AI, for the one job it is good at here: classifying a comment or an
+# issue as implement / triage / answer before a runner is allocated. The free
+# allocation is 10,000 neurons a day, and a classification is a few dozen.
+[ai]
+binding = "AI"
+
 [observability]
 enabled = true
 
