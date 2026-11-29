@@ -105,6 +105,14 @@ jobs:
           WEBHOOK_SECRET: ${{ steps.derive.outputs.value }}
         run: |
           set -euo pipefail
+          # The health check first: if a binding was lost, the endpoint still
+          # accepts webhooks and silently does more work per event.
+          curl -fsS "$URL/health" | tee /tmp/health.json
+          node -e '
+            const health = require("/tmp/health.json")
+            if (!health.features.dedupe) throw new Error("DELIVERY_GUARD binding is missing")
+            if (!health.features.tokenCache) throw new Error("TOKEN_CACHE binding is missing")
+          '
           node - "$URL" <<'NODE'
           const [url] = process.argv.slice(2)
           const secret = process.env.WEBHOOK_SECRET

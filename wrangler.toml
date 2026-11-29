@@ -29,9 +29,19 @@ enabled = true
 name = "DELIVERY_GUARD"
 class_name = "DeliveryGuard"
 
+# An installation token is three GitHub calls to mint and valid for an hour.
+# Caching it turns a busy repository from six calls per event into two.
+[[durable_objects.bindings]]
+name = "TOKEN_CACHE"
+class_name = "TokenCache"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["DeliveryGuard"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["TokenCache"]
 
 # Secrets the worker needs, set once and never committed:
 #

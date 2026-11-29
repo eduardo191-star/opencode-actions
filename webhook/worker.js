@@ -23,8 +23,9 @@
  */
 
 import { DeliveryGuard } from "./delivery-guard.js"
+import { TokenCache } from "./token-cache.js"
 
-export { DeliveryGuard }
+export { DeliveryGuard, TokenCache }
 
 const encoder = new TextEncoder()
 
@@ -263,6 +264,9 @@ async function github(path, jwt, options = {}) {
  * so a single event costs two GitHub calls instead of four.
  */
 async function installationToken(env, repo) {
+  const cached = await cacheToken(env, repo, "get")
+  if (cached?.token) return { token: cached.token, cached: true }
+
   const jwt = await appJwt(env.APP_ID, env.APP_PRIVATE_KEY)
   const installation = await github(`/repos/${repo}/installation`, jwt)
   if (!installation.ok) return { error: `no installation covers ${repo}`, status: installation.status }
@@ -271,8 +275,37 @@ async function installationToken(env, repo) {
   const token = await github(`/app/installations/${id}/access_tokens`, jwt, { method: "POST" })
   if (!token.ok) return { error: "could not mint an installation token", status: token.status }
 
-  const { token: value } = await token.json()
-  return { token: value }
+  const body = await token.json()
+  // GitHub returns the expiry; storing it means the cached entry drops itself
+  // instead of relying on a TTL that could disagree with the token.
+  await cacheToken(env, repo, "put", { token: body.token, expires: expiryFrom(body.expires_at) })
+  return { token: body.token }
+}
+
+/** Epoch ms from GitHub's ISO timestamp, or an hour out when it is absent. */
+function expiryFrom(value) {
+  const parsed = value ? Date.parse(value) : NaN
+  return Number.isFinite(parsed) ? parsed : Date.now() + 55 * 60 * 1000
+}
+
+/**
+ * Read or write the token cache.
+ *
+ * Optional, like the delivery guard: without the binding every call mints a
+ * token, which works and is slower. A cache that cannot be reached must never
+ * fail a delivery.
+ */
+async function cacheToken(env, repo, action, params = {}) {
+  if (!env.TOKEN_CACHE) return null
+  try {
+    const stub = env.TOKEN_CACHE.get(env.TOKEN_CACHE.idFromName("tokens"))
+    const query = new URLSearchParams({ repo, ...Object.fromEntries(Object.entries(params).map(([k, v]) => [k, String(v)])) })
+    const response = await stub.fetch(`https://cache/${action}?${query}`)
+    return await response.json()
+  } catch (error) {
+    console.error(`token cache unavailable: ${error.message}`)
+    return null
+  }
 }
 
 export async function dispatch(env, repo, eventType, payload) {
@@ -446,6 +479,22 @@ async function releaseDelivery(env, delivery) {
 
 export default {
   async fetch(request, env) {
+    // Health, for the deploy's smoke test and for anyone watching. It answers
+    // before the method check so a monitor can use a plain GET.
+    if (request.method === "GET" && new URL(request.url).pathname === "/health") {
+      return Response.json({
+        ok: true,
+        // Which optional pieces are wired. A deploy that silently lost a binding
+        // still answers webhooks, it just does more work per event, and this is
+        // the one place that difference is visible.
+        features: {
+          dedupe: Boolean(env.DELIVERY_GUARD),
+          tokenCache: Boolean(env.TOKEN_CACHE),
+          routing: true,
+        },
+      })
+    }
+
     if (request.method !== "POST") return new Response("method not allowed", { status: 405 })
 
     const body = await request.text()
