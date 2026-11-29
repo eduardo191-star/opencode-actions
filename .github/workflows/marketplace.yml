@@ -1,0 +1,176 @@
+name: Marketplace
+
+# GitHub has no API for the "Publish this Action to the GitHub Marketplace"
+# checkbox: it exists only in the web UI, and the listing is a property of the
+# first release of a major version. This workflow cannot tick it, so it does
+# the two things it can do:
+#
+#   1. verify the repository and the metadata against every rule Marketplace
+#      enforces, so the manual step cannot fail for a fixable reason;
+#   2. report, per major version, whether the listing exists yet, and open (or
+#      update) a tracking issue with the exact click-path when it does not.
+on:
+  workflow_dispatch:
+    inputs:
+      major:
+        description: "Major tag to check, e.g. v0"
+        required: false
+        default: ""
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  verify:
+    name: Verify Marketplace requirements
+    runs-on: ubuntu-latest
+    outputs:
+      major: ${{ steps.major.outputs.value }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Determine the major version
+        id: major
+        run: |
+          set -euo pipefail
+          if [ -n "${{ inputs.major }}" ]; then
+            MAJOR="${{ inputs.major }}"
+          elif [ -n "${{ github.event.release.tag_name }}" ]; then
+            VERSION="${{ github.event.release.tag_name }}"
+            VERSION="${VERSION#v}"
+            MAJOR="v${VERSION%%.*}"
+          else
+            VERSION=$(node -p "require('./package.json').version")
+            MAJOR="v${VERSION%%.*}"
+          fi
+          echo "value=$MAJOR" >> "$GITHUB_OUTPUT"
+          echo "major: $MAJOR"
+
+      - name: Metadata passes the checkable Marketplace rules
+        run: node scripts/check-marketplace.js
+
+      - name: Repository is public and contains one root action
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          REPO="${{ github.repository }}"
+          PRIVATE=$(gh api "repos/$REPO" --jq .private)
+          if [ "$PRIVATE" = "true" ]; then
+            echo "::error::Marketplace requires a public repository"
+            exit 1
+          fi
+          COUNT=$(find . -maxdepth 1 -name 'action.y*ml' | wc -l)
+          if [ "$COUNT" -ne 1 ]; then
+            echo "::error::exactly one action.yml/action.yaml must exist at the root, found $COUNT"
+            exit 1
+          fi
+          echo "public repository, single root action.yml"
+
+      - name: The major tag must exist
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if ! git ls-remote --tags origin "refs/tags/${{ steps.major.outputs.value }}" | grep -q .; then
+            echo "::error::tag ${{ steps.major.outputs.value }} does not exist; run the Release workflow first"
+            exit 1
+          fi
+          echo "tag ${{ steps.major.outputs.value }} exists"
+
+  track:
+    name: Report the listing state
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Look for an existing listing
+        id: listing
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          # The Marketplace page is public HTML; 200 means the listing exists.
+          SLUG=$(node -p "require('./package.json').name.split('/').pop()")
+          CODE=$(curl -s -o /dev/null -w "%{http_code}" \
+            -L "https://github.com/marketplace/actions/${SLUG}")
+          if [ "$CODE" = "200" ]; then
+            echo "listed=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::listing found at https://github.com/marketplace/actions/${SLUG}"
+          else
+            echo "listed=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::no listing yet (HTTP $CODE)"
+          fi
+
+      - name: Open or update the tracking issue
+        if: steps.listing.outputs.listed == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MAJOR: ${{ needs.verify.outputs.major }}
+        run: |
+          set -euo pipefail
+          TITLE="Publish ${MAJOR} to the GitHub Marketplace"
+
+          BODY=$(cat <<'EOF'
+          GitHub exposes no API for the Marketplace checkbox, so this step is manual
+          and is done once per major version.
+
+          **Where:** <https://github.com/${{ github.repository }}/releases>
+
+          1. Open the release for MAJOR_PLACEHOLDER (or draft one for that tag).
+          2. Click **Edit**.
+          3. Tick **Publish this Action to the GitHub Marketplace**.
+             If it is disabled, accept the Marketplace Developer Agreement first.
+          4. Choose a primary category and, optionally, a secondary one.
+          5. Click **Update release**.
+          6. Close this issue. The next run verifies the listing exists.
+
+          Everything the check can automate already passes in the `Marketplace`
+          workflow. After the listing exists, later releases in this major line
+          update it automatically.
+          EOF
+          )
+
+          BODY="${BODY//MAJOR_PLACEHOLDER/$MAJOR}"
+
+          EXISTING=$(gh issue list --repo "${{ github.repository }}" --state open \
+            --search "in:title \"$TITLE\"" --json number --jq '.[0].number // empty')
+
+          if [ -n "$EXISTING" ]; then
+            gh issue edit "$EXISTING" --repo "${{ github.repository }}" --body "$BODY"
+            echo "::notice::updated issue #$EXISTING"
+          else
+            # The label may not exist in a fresh repository; creating the issue
+            # matters more than attaching it.
+            gh issue create --repo "${{ github.repository }}" \
+              --title "$TITLE" --body "$BODY" --label "release" 2>/dev/null \
+              || gh issue create --repo "${{ github.repository }}" --title "$TITLE" --body "$BODY"
+            echo "::notice::opened a tracking issue"
+          fi
+
+      - name: Summary
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          ## Marketplace: ${{ needs.verify.outputs.major }}
+
+          | Check | Result |
+          |---|---|
+          | Metadata rules | pass |
+          | Public repository | pass |
+          | Single root action.yml | pass |
+          | Major tag exists | pass |
+          | Listed on Marketplace | ${{ steps.listing.outputs.listed }} |
+
+          Listing page: <https://github.com/marketplace/actions/${{ github.event.repository.name }}>
+          EOF
