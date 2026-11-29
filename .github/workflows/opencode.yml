@@ -1,19 +1,16 @@
 name: OpenCode
 on:
+  # One way in. The Cloudflare Worker in webhook/ receives every delivery,
+  # decides whether it deserves a runner, and dispatches here with the payload
+  # attached.
+  #
+  # The native triggers used to run alongside it, which meant every event fired
+  # twice: once by GitHub and once by the worker. Two runs per comment, two
+  # answers, two branches. Exactly one path has to own the event.
   repository_dispatch:
     types: [bot-event]
-  pull_request:
-    branches: [main, master]
-    types: [opened, synchronize, reopened, ready_for_review]
-  issue_comment:
-    types: [created]
-  pull_request_review_comment:
-    types: [created]
-  issues:
-    types: [opened]
-  workflow_run:
-    workflows: ["*"]
-    types: [completed]
+  # Manual runs, for a deployment without the worker.
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -33,27 +30,24 @@ permissions:
 
 concurrency:
   # One run per pull request or issue thread; a newer one replaces the older.
-  group: opencode-${{ github.event.client_payload.payload.pull_request.number || github.event.pull_request.number || github.event.issue.number || github.run_id }}
+  # One run per thread, and a newer one replaces it. The fallback used to be
+  # run_id, which is unique per run, so it never grouped anything: three
+  # deliveries for one issue ran three times side by side. Every event the worker
+  # sends carries the repository, so that is the fallback now.
+  group: opencode-${{ github.event.client_payload.payload.pull_request.number || github.event.client_payload.payload.issue.number || github.event.client_payload.payload.repository.full_name || github.repository }}
   cancel-in-progress: true
 
 jobs:
   bot:
     name: ${{ github.event.client_payload.event || github.event_name }}
     runs-on: ubuntu-latest
-    # A draft is not ready, a bot comment is not a request, a successful run
-    # needs no autofix. The worker filters most of this; repeating it keeps a
-    # deployment without the worker behaving the same.
-    if: |
-      github.event_name == 'repository_dispatch' ||
-      (github.event_name == 'pull_request' && github.event.pull_request.draft == false) ||
-      (github.event_name == 'issue_comment' && github.event.comment.user.type != 'Bot') ||
-      (github.event_name == 'pull_request_review_comment' && github.event.comment.user.type != 'Bot') ||
-      github.event_name == 'issues' ||
-      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.name != 'OpenCode')
+    # The worker applied every filter — drafts, own comments, side branches,
+    # duplicates — before this run existed. Repeating them here would be two
+    # places to keep in step.
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.client_payload.payload.pull_request.head.sha || github.event.client_payload.payload.workflow_run.head_sha || github.event.pull_request.head.sha || github.event.issue.pull_request && format('refs/pull/{0}/head', github.event.issue.number) || github.event.workflow_run.head_sha || github.event.repository.default_branch }}
+          ref: ${{ github.event.client_payload.payload.pull_request.head.sha || github.event.client_payload.payload.workflow_run.head_sha || github.event.client_payload.payload.repository.default_branch || github.event.repository.default_branch }}
           fetch-depth: 0
 
       # The forwarded payload is written to a file so the CLI reads one shape
@@ -68,7 +62,9 @@ jobs:
         with:
           event: ${{ github.event.client_payload.event || github.event_name }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          payload: ${{ github.event_name == 'repository_dispatch' && format('{0}/event.json', runner.temp) || github.event_path }}
+          # Empty for a manual run: GitHub's own event file describes the
+          # dispatch, not the event being handled, and the CLI says so.
+          payload: ${{ github.event_name == 'repository_dispatch' && format('{0}/event.json', runner.temp) || '' }}
           config-repo: eduardo191-star/opencode-bot-config
           config-ref: main
           plugins: '@eduardo191labs/opencode-free-pi@latest'
