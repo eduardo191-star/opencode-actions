@@ -31,13 +31,14 @@ const here = dirname(fileURLToPath(import.meta.url))
 const root = resolve(here, "..")
 
 function parseArgs(argv) {
-  const args = { owner: "eduardo191-star", name: "opencode-actions", repo: "", port: 8989, apply: true }
+  const args = { owner: "eduardo191-star", name: "opencode-actions-bot", repo: "", port: 8989, apply: true, webhook: "" }
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i]
     if (flag === "--owner") args.owner = argv[++i]
     else if (flag === "--name") args.name = argv[++i]
     else if (flag === "--repo") args.repo = argv[++i]
     else if (flag === "--port") args.port = Number(argv[++i])
+    else if (flag === "--webhook") args.webhook = argv[++i]
     else if (flag === "--print-only") args.apply = false
   }
   return args
@@ -50,7 +51,18 @@ const state = randomBytes(16).toString("hex")
 const manifest = JSON.parse(readFileSync(join(root, "github-app-manifest.json"), "utf8"))
 manifest.name = args.name
 manifest.url = `https://github.com/${target}`
-manifest.hook_attributes.url = `https://github.com/${target}`
+
+// The webhook is the reason to bake everything into the manifest instead of
+// creating the app first and editing it: `hook_attributes` and `default_events`
+// cannot be changed through the API afterwards. Configuring them here means the
+// app is born able to react to a new repository, with no manual step at all.
+if (args.webhook) {
+  manifest.hook_attributes = { url: args.webhook, active: true }
+  manifest.default_events = ["installation", "installation_repositories"]
+} else {
+  manifest.hook_attributes = { url: `https://github.com/${target}`, active: false }
+  manifest.default_events = []
+}
 manifest.redirect_url = `http://127.0.0.1:${args.port}/callback`
 manifest.setup_url = `https://github.com/${target}#installed`
 
@@ -99,6 +111,7 @@ async function convert(code) {
 
 async function main() {
   console.error(`→ creating GitHub App "${manifest.name}" owned by ${args.owner}`)
+  console.error(`  webhook: ${manifest.hook_attributes.active ? manifest.hook_attributes.url : "(inactive)"}`)
   console.error(`  permissions: ${Object.entries(manifest.default_permissions).map(([k, v]) => `${k}:${v}`).join(", ")}`)
 
   const app = await new Promise((resolveApp, rejectApp) => {
@@ -171,6 +184,14 @@ async function main() {
     }
     await api("OPENCODE_APP_ID", String(app.id))
     await api("OPENCODE_APP_PRIVATE_KEY", app.pem.trim())
+
+    // GitHub generates the secret when the manifest sets the webhook active.
+    // It is stored once in the worker and once for the Webhook workflow, so a
+    // redeploy never invalidates the app's signed requests.
+    if (app.webhook_secret) {
+      await api("OPENCODE_WEBHOOK_SECRET", app.webhook_secret)
+      console.error("✓ secret OPENCODE_WEBHOOK_SECRET written")
+    }
     console.error(`✓ secrets OPENCODE_APP_ID and OPENCODE_APP_PRIVATE_KEY written to ${target}`)
   }
 
