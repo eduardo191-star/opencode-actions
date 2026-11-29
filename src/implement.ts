@@ -15,7 +15,7 @@
 
 import { compileConfig } from "./compile.js"
 import { bot as botLayer, feature, permission, type BotConfig } from "./config.js"
-import { assertBranchWrites, assertWorkflowWrites, commitAll, git, push, state } from "./git.js"
+import { assertBranchWrites, assertWorkflowWrites, commitAll, git, push, state, withSkipCi } from "./git.js"
 import type { GitHub, RepoRef } from "./github.js"
 
 export interface WorkBranch {
@@ -119,7 +119,7 @@ export async function prepareWork(
 
   let pr = await findPullForBranch(github, repo, branch)
   if (!pr) {
-    await ensureBranchExists(github, repo, branch, base)
+    await ensureBranchExists(github, repo, branch, base, config)
     pr = await openWorkPull(github, repo, branch, base, options)
   }
   return { base, branch, pr }
@@ -219,10 +219,33 @@ export async function resolveBase(github: GitHub, repo: RepoRef, config: BotConf
  * Split from `ensureBranch` because the PR has to point at a real ref: the
  * commit that fills it comes later, from the agent.
  */
-async function ensureBranchExists(github: GitHub, repo: RepoRef, branch: string, base: string) {
-  if (await github.getRef(repo, branch).catch(() => null)) return
+async function ensureBranchExists(github: GitHub, repo: RepoRef, branch: string, base: string, config: BotConfig) {
+  const existing = await github.getRef(repo, branch).catch(() => null)
+  if (existing) return existing.object.sha
   const head = await github.getRef(repo, base).catch(() => null)
-  if (head) await github.createRef(repo, branch, head.object.sha).catch(() => null)
+  if (!head) return null
+
+  // The branch starts at a commit of its own, not at the base.
+  //
+  // GitHub will not open a pull request whose head has no commits beyond the
+  // base — "No commits between …" — and the whole point of preparing the branch
+  // first is that the draft pull request exists while the agent works. The
+  // commit is empty (`tree` of the base), so it changes nothing to review and
+  // the first real commit sits on top of it.
+  const seeded = await github
+    .createCommit(repo, {
+      message: withSkipCi(
+        `chore: start work on ${branch}\n\n${issueTrailer(issueFromText(branch) ?? 0)}`.trim(),
+        botLayer(config).ci_on_bot_commits === true,
+      ),
+      tree: head.object.sha,
+      parents: [head.object.sha],
+    })
+    .catch(() => null)
+
+  const sha = seeded?.sha ?? head.object.sha
+  const made = await github.createRef(repo, branch, sha).catch(() => null)
+  return made ? sha : null
 }
 
 /**

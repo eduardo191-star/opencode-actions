@@ -673,6 +673,7 @@ test("the branch and the draft pull request exist before the agent runs", async 
       created = true
       return {}
     },
+    createCommit: async () => ({ sha: "seeded" }),
     paginate: async () => [],
     createPull: async (_ref: unknown, pull: any) => {
       calls.push(`createPull ${pull.head} draft=${pull.draft}`)
@@ -694,7 +695,7 @@ test("the branch and the draft pull request exist before the agent runs", async 
   assert.deepEqual(calls, [
     "getRef opencode/issue-4-informe",
     "getRef master",
-    "createRef opencode/issue-4-informe abc",
+    "createRef opencode/issue-4-informe seeded",
     "getRef opencode/issue-4-informe",
     "createPull opencode/issue-4-informe draft=true",
   ])

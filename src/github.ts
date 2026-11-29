@@ -233,6 +233,29 @@ export class GitHub {
     return this.get<Commit>(`/repos/${ref.owner}/${ref.repo}/commits/${sha}`)
   }
 
+  /**
+   * A commit built from the API, without a checkout.
+   *
+   * Needed for a branch that has to exist with history before anything is in the
+   * working tree: GitHub refuses to open a pull request whose head has no commits
+   * beyond the base ("No commits between"), and Copilot's flow shows the draft
+   * pull request first.
+   */
+  createCommit(
+    ref: RepoRef,
+    input: { message: string; tree: string; parents: string[]; author?: { name: string; email: string } },
+  ) {
+    return this.post<{ sha: string }>(`/repos/${ref.owner}/${ref.repo}/git/commits`, input)
+  }
+
+  getTree(ref: RepoRef, sha: string) {
+    return this.get<{ sha: string }>(`/repos/${ref.owner}/${ref.repo}/git/trees/${sha}`)
+  }
+
+  updateRef(ref: RepoRef, branch: string, sha: string) {
+    return this.patch(`/repos/${ref.owner}/${ref.repo}/git/refs/heads/${branch}`, { sha, force: false })
+  }
+
   compare(ref: RepoRef, base: string, head: string) {
     return this.get<{ files: PullFile[]; commits: { sha: string; commit: { message: string } }[] }>(
       `/repos/${ref.owner}/${ref.repo}/compare/${base}...${head}`,
