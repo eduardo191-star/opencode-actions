@@ -90,12 +90,10 @@ jobs:
           # Config is explicit so the action never guesses the entry point.
           # One config, at the root: the same file Cloudflare's own build uses.
           command: deploy --config wrangler.toml
-          secrets: |
-            WEBHOOK_SECRET
-            APP_PRIVATE_KEY
+          # No `secrets:` line: the values are already on the worker. Passing
+          # them again would rewrite them on every deploy, and the app would
+          # reject signatures until it was told the new secret.
         env:
-          WEBHOOK_SECRET: ${{ steps.derive.outputs.value }}
-          APP_PRIVATE_KEY: ${{ secrets.OPENCODE_APP_PRIVATE_KEY }}
           # `npx` refuses to install anything without this, which killed the
           # deploy halfway through writing the worker's secrets.
           npm_config_yes: "true"
