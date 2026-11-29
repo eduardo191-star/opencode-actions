@@ -309,7 +309,7 @@ There is no schedule. Every run is caused by GitHub saying something changed:
 delivers them to every app and rejects them inside a manifest's
 `default_events`, so they are not listed and still arrive.
 
-**Everything else has to be subscribed.** A GitHub App receives exactly the
+**Everything else has to be subscribed, once, by hand.** A GitHub App receives exactly the
 events listed under *Subscribe to events*, with no exceptions — an app with an
 empty list only ever hears about installations, `check_suite` and pings. The API
 cannot change that list either: `PATCH /app` returns 404 for permissions and
@@ -317,6 +317,18 @@ events, which is why the broker and the native workflow trigger both exist. Set
 them in the app's settings, *Permissions & events*:
 
 https://github.com/settings/apps/opencode-actions-bot-new/permissions
+
+Tick these six under *Subscribe to events*, then **Save changes**:
+
+```
+Issues                      Issue comment
+Pull request                Pull request review
+Pull request review comment Workflow run
+```
+
+`PATCH /app` answers 404 for events, so this is the one step the API cannot do.
+Without it the bot still works through each repository's own workflow trigger,
+but the Cloudflare broker never sees an event and cannot skip anything.
 
 **Forks are installed like any other repository.** A fork gets pull requests and
 issues, so skipping it left the bot out of exactly where a contributor works.
