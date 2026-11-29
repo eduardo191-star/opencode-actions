@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # A run has to be startable by hand: a push whose message is this repository's
+  # own fix for `[skip ci]` skips the very workflow that would verify it.
+  workflow_dispatch:
 
 permissions:
   contents: read
