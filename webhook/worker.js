@@ -120,7 +120,9 @@ const IGNORED_ACTIONS = {
   issue_comment: ["deleted", "edited"],
   pull_request_review_comment: ["deleted"],
   pull_request_review: ["dismissed"],
-  issues: ["closed", "labeled", "unlabeled", "assigned", "edited"],
+  // `assigned` is how a person hands an issue to the bot; `closed` closes the
+  // loop, and the rest carry no request.
+  issues: ["closed", "labeled", "unlabeled", "edited"],
   pull_request: ["closed", "labeled", "unlabeled", "assigned", "edited", "review_requested"],
 }
 

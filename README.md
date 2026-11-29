@@ -299,7 +299,7 @@ There is no schedule. Every run is caused by GitHub saying something changed:
 | `installation` | the app was installed |
 | `installation_repositories` | a repository was granted to the installation |
 | `repository` | a repository was created, forked, made public, renamed or transferred |
-| `issues` | an issue was opened |
+| `issues` | an issue was opened, or assigned to the bot |
 | `issue_comment` | a command or `@mention` was posted |
 | `pull_request` | a pull request opened, synchronised or became ready |
 | `pull_request_review_comment` | a comment on a diff line |

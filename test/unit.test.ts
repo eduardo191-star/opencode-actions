@@ -4,6 +4,7 @@ import { createVerify, generateKeyPairSync } from "node:crypto"
 import { parseYaml, parseConfigText, mergeConfig } from "../dist/loader.js"
 import { DEFAULT_CONFIG } from "../dist/config.js"
 import { parseInvocation, canRun } from "../dist/commands.js"
+import { assigneeIsBot } from "../dist/actions.js"
 import { compileConfig, buildPermissionRules } from "../dist/compile.js"
 import { buildInlineComments, rightSideLines, matchGlob, tail } from "../dist/actions.js"
 import { assertWorkflowWrites, assertBranchWrites, PermissionError } from "../dist/git.js"
@@ -424,4 +425,18 @@ test("issueFromText finds the issue a branch or body belongs to", () => {
 test("reaction names are from GitHub's allowed set", () => {
   const allowed = new Set(["+1", "-1", "laugh", "confused", "heart", "hooray", "rocket", "eyes"])
   for (const name of Object.values(REACTIONS)) assert.ok(allowed.has(name), name)
+})
+
+// ------------------------------------------------------------------ assignment
+
+// The Copilot gesture: a person hands the issue to the bot. Nothing else in the
+// payload says the work is wanted, and being assigned to anyone else is not a
+// request at all.
+test("an issue counts as delegated only when it is assigned to the bot", () => {
+  assert.equal(assigneeIsBot({ assignee: { login: "opencode-actions-bot-new[bot]" } }), true)
+  assert.equal(assigneeIsBot({ assignee: { login: "opencode-actions-bot-new" } }), true)
+  assert.equal(assigneeIsBot({ assignee: { login: "someone-else" } }), false)
+  assert.equal(assigneeIsBot({}), false)
+  // A different app must not be mistaken for this one.
+  assert.equal(assigneeIsBot({ assignee: { login: "dependabot[bot]" } }), false)
 })

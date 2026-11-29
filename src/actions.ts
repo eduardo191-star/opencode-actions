@@ -754,6 +754,40 @@ async function listRootFiles(ctx: Context) {
  * line, answered where it was written. The payload already carries the file,
  * the line and the hunk, so no checkout reconstruction is needed.
  */
+/**
+ * Is this issue assigned to the bot?
+ *
+ * The assignee arrives in the payload, so no extra request is needed for the
+ * common case. The login has to match the bot's own account, which is not
+ * `github-actions[bot]`: it is the GitHub App, whose login ends in `[bot]` but
+ * starts with the app slug.
+ */
+export function assigneeIsBot(payload: any, appSlug?: string): boolean {
+  const assignee = String(payload?.assignee?.login ?? "").toLowerCase()
+  if (!assignee) return false
+  const slug = String(appSlug ?? process.env.OPENCODE_APP_SLUG ?? "opencode-actions-bot-new").toLowerCase()
+  return assignee === `${slug}[bot]` || assignee === slug
+}
+
+/**
+ * An issue was handed to the bot: write the branch, the commits and the pull
+ * request. This is the same path `/implement` takes, so there is one
+ * implementation of "turn an issue into a pull request", not two.
+ */
+export async function assignedToBot(ctx: Context, payload: any) {
+  if (!assigneeIsBot(payload)) return { skipped: true, reason: "assigned to someone else" }
+  if (!feature(ctx.config, "issues")) return { skipped: true, reason: "issues feature is off" }
+  if (permission(ctx.config, "push_pr_branch") !== "allow") {
+    // Do not start a run that cannot finish: say why on the issue instead.
+    const number = payload.issue?.number
+    if (number && permission(ctx.config, "comment") === "allow") {
+      await ctx.github.comment(ctx.repo, number, commandReplyBody(ctx.config, "I was assigned, but `bot.permissions.push_pr_branch` is not `allow`, so I cannot open a branch. A maintainer has to enable it.", { actor: payload.sender?.login ?? "opencode", command: "implement" }))
+    }
+    return { rejected: "push_pr_branch is not allowed" }
+  }
+  return handleIssue(ctx, payload.issue.number, "implement")
+}
+
 export async function handleReviewComment(ctx: Context, payload: any) {
   const { github, repo, config } = ctx
   const comment = payload.comment
@@ -911,6 +945,15 @@ export async function dispatch(ctx: Context, event: EventName, payload: any) {
       })
     }
     case "issues": {
+      // Two ways in, and they mean different things:
+      //
+      //  - opened: triage. The report is read, diagnosed and labelled, but
+      //    nothing is written, because an issue is not yet a request to change
+      //    the code.
+      //  - assigned to the bot: implement. That is the Copilot gesture — a
+      //    person hands the work over — and it is the only signal that says the
+      //    change is wanted without anyone typing a command.
+      if (payload.action === "assigned") return assignedToBot(ctx, payload)
       if (!["opened", "reopened"].includes(payload.action)) return { skipped: true }
       return handleIssue(ctx, payload.issue.number, "triage")
     }
