@@ -309,6 +309,25 @@ opencode-actions --mode capabilities # what the bot may do on GitHub
 | `/bot close` / `/bot reopen` | Change issue or PR state. |
 | `/bot help` | List commands. |
 
+Commands also work in a **line comment on the diff**: GitHub sends the file, the line
+and the hunk, so the answer is posted in that same thread. A plain comment there is
+ignored unless the bot is mentioned, and `/bot fix` commits the change to the head
+branch instead of replying with a diff.
+
+## Events
+
+Each event is handled by its own workflow, so a repository only pays for the ones it
+installs.
+
+| Event | Handler | Installed as |
+|---|---|---|
+| `pull_request` | review with inline suggestions | `opencode-review.yml` |
+| `pull_request_review_comment` | in-thread reply, optional fix | `opencode-comments.yml` |
+| `issue_comment` | `/bot` commands | `opencode-commands.yml` |
+| `issues` | triage | `opencode-issues.yml` |
+| `push` | commit review | `opencode-commits.yml` |
+| `workflow_run` | autofix a failing run | added on demand |
+
 ## GitHub Marketplace
 
 The Marketplace checkbox has **no API**: GitHub only offers it in the release form,
