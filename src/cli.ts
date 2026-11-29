@@ -69,6 +69,12 @@ async function main() {
     inline: options.config,
   })
 
+  // The MCP server runs as a child process and re-reads the configuration to
+  // enforce permissions on every tool call. The resolved text is handed over
+  // here so it sees the same rules this run was compiled with — a server that
+  // reloaded the remote config on its own could enforce a different version.
+  process.env.OPENCODE_ACTIONS_CONFIG ??= JSON.stringify(config)
+
   const log = (message: string) => {
     // Everything diagnostic goes to stderr so the workflow can capture stdout.
     process.stderr.write(`[opencode-actions] ${message}\n`)
@@ -133,8 +139,12 @@ async function main() {
   }
 
   log(`event: ${options.event} (action: ${payload.action ?? "n/a"})`)
+  // The banner lives outside the run's fold. In github mode the renderer opens a
+  // `::group::`, so it is closed immediately: an unclosed group would swallow
+  // every later line of the job into the banner.
   const renderer = createRenderer("github")
   renderer.banner([`opencode-actions · ${options.event}`, `repo ${repo.owner}/${repo.repo}`])
+  renderer.close()
 
   if (options.dryRun) {
     const compiled = compileConfig(config, { mode: "review" })

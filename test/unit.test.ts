@@ -6,6 +6,7 @@ import { DEFAULT_CONFIG } from "../dist/config.js"
 import { parseInvocation, canRun } from "../dist/commands.js"
 import { assigneeIsBot } from "../dist/actions.js"
 import { isGeneratedArtifact, withSkipCi } from "../dist/git.js"
+import { createRenderer } from "../dist/runner.js"
 import { compileConfig, buildPermissionRules } from "../dist/compile.js"
 import { buildInlineComments, rightSideLines, matchGlob, tail } from "../dist/actions.js"
 import { assertWorkflowWrites, assertBranchWrites, PermissionError } from "../dist/git.js"
@@ -124,13 +125,47 @@ test("compileConfig produces a config OpenCode can load", () => {
   const config = mergeConfig(DEFAULT_CONFIG, {
     opencode: { shell: "/bin/bash", compaction: { auto: true } },
   })
-  const { content } = compileConfig(config, { mode: "review" })
+  const { content, agent } = compileConfig(config, { mode: "review" })
   assert.equal(content.shell, "/bin/bash")
   assert.equal((content.compaction as any).auto, true)
-  assert.equal(content.default_agent, "opencode-bot")
+  // The agent follows the task, so a review cannot run as the implementer.
+  assert.equal(agent, "opencode-review")
+  assert.equal(content.default_agent, "opencode-review")
   // CI invariants: no interactive update or share prompts.
   assert.equal(content.update, "disable")
   assert.equal(content.share, "disabled")
+})
+
+test("the review agent has no way to write, by construction", () => {
+  const { content } = compileConfig(DEFAULT_CONFIG, { mode: "review" })
+  const agents = content.agents as Record<string, { permissions: { action: string; resource: string; effect: string }[] }>
+  const review = agents["opencode-review"]!
+  assert.ok(review, "the review agent exists")
+
+  // Every rule for a writing tool must deny. Checked as a set rather than per
+  // rule: a later allow would make an earlier deny meaningless.
+  for (const tool of ["edit", "write", "patch"]) {
+    const rules = review.permissions.filter((rule) => rule.action === tool)
+    assert.ok(rules.length, `review has a rule for ${tool}`)
+    assert.equal(rules.at(-1)!.effect, "deny", `${tool} is denied for review`)
+  }
+
+  // And the implementer does have it, so the difference is the agent and not
+  // the configuration being uniformly read-only. The last *broad* rule decides:
+  // the narrower `.github/workflows` deny after it is intentional.
+  const impl = compileConfig(DEFAULT_CONFIG, { mode: "implement" }).content
+  const write = ((impl.agents as Record<string, any>)["opencode-implement"]!.permissions as any[]).filter(
+    (rule) => rule.action === "edit" && rule.resource === "*",
+  )
+  assert.equal(write.at(-1)!.effect, "allow")
+})
+
+test("the GitHub MCP server is wired for the agent to act", () => {
+  const { content } = compileConfig(DEFAULT_CONFIG, { mode: "commands" })
+  const github = (content.mcp as any).servers.github
+  assert.equal(github.type, "local")
+  assert.equal(github.enabled, true)
+  assert.ok(github.command[1].endsWith("mcp-server.js"), "points at this package's server")
 })
 
 test("a flat mcp map is rewritten into the shape OpenCode expects", () => {
@@ -479,4 +514,43 @@ test("a commit that already says skip ci is not marked twice", () => {
 test("ci can be enabled for bot commits explicitly", () => {
   assert.equal(withSkipCi("feat: add clamp", true), "feat: add clamp")
   assert.equal(withSkipCi("feat: add clamp\n\nbody", true), "feat: add clamp\n\nbody")
+})
+
+// ------------------------------------------------------------------ rendering
+
+// The log is a diagnostic, not decoration: a tool line without its result
+// cannot answer "why did the run decide that". This checks the shape the
+// renderer produces, captured through a small sink.
+test("the log shows tool output, reasoning and throughput", () => {
+  let buffer = ""
+  const sink = { write: (chunk: string) => (buffer += chunk) } as unknown as NodeJS.WritableStream
+  const renderer = createRenderer("plain", sink)
+
+  renderer.toolLine("→", "Read", "src/math.py")
+  renderer.toolOutput("line one\nline two")
+  renderer.thinking("the guard belongs before the division")
+  renderer.summary({ model: "p/m", cost: 0.002, tokens: { input: 1500, output: 300 }, durationMs: 2000, tools: 2, reasoning: 40 })
+  renderer.close()
+
+  assert.match(buffer, /Read/)
+  assert.match(buffer, /line one/)
+  assert.match(buffer, /line two/)
+  assert.match(buffer, /guard belongs before the division/)
+  // 300 tokens in 2s.
+  assert.match(buffer, /150\.0 tok\/s/)
+  assert.match(buffer, /1\.5k in/)
+})
+
+test("a very long tool output is bounded, keeping both ends", () => {
+  let buffer = ""
+  const sink = { write: (chunk: string) => (buffer += chunk) } as unknown as NodeJS.WritableStream
+  const renderer = createRenderer("plain", sink)
+
+  const lines = Array.from({ length: 200 }, (_, i) => `line ${i}`)
+  renderer.toolOutput(lines.join("\n"))
+
+  assert.match(buffer, /line 0\b/)
+  assert.match(buffer, /line 199\b/)
+  assert.match(buffer, /more lines/)
+  assert.ok(buffer.split("\n").length < 60, "the log stays readable")
 })

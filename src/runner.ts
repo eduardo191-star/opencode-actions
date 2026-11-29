@@ -31,6 +31,8 @@ export interface RunOptions {
   executable?: string
   /** Extra CLI arguments appended after `run`. */
   extraArgs?: string[]
+  /** Ask for reasoning blocks in the stream. On by default; the log shows them. */
+  thinking?: boolean
 }
 
 export interface RunResult {
@@ -75,20 +77,48 @@ export type RenderMode = "github" | "plain" | "none"
 export interface Renderer {
   onEvent(event: Record<string, any>): void
   toolLine(icon: string, title: string, detail?: string): void
+  /** What the tool returned, indented under its line. */
+  toolOutput(text: string): void
+  /** A reasoning paragraph, dimmed like the TUI's thinking block. */
+  thinking(text: string): void
+  /** Assistant prose, as it streams. */
+  text(chunk: string): void
   note(text: string): void
   banner(lines: string[]): void
-  summary(info: { model?: string; cost: number; tokens: Record<string, number>; durationMs: number; tools: number }): void
-  text?: (chunk: string) => void
+  step(detail: string): void
+  summary(info: {
+    model?: string
+    cost: number
+    tokens: Record<string, number>
+    durationMs: number
+    tools: number
+    reasoning?: number
+  }): void
+  close(): void
 }
 
+/**
+ * A log that reads like the TUI.
+ *
+ * The point is diagnosis: when a run produces nothing useful, the question is
+ * always which tool returned what. A log that prints "Read foo.ts" and hides the
+ * file contents cannot answer that, so every tool line is followed by its output
+ * and every reasoning block is kept.
+ *
+ * GitHub's own annotations drive the structure: `::group::` folds a section
+ * without editing the text, and `::notice::`/`::warning::` surface a line in the
+ * run summary. Nothing here depends on colour, which Actions ignores.
+ */
 export function createRenderer(mode: RenderMode = "github", out: NodeJS.WritableStream = process.stdout): Renderer {
   const write = (line: string) => {
     if (mode === "none") return
     out.write(line + "\n")
   }
+  let started = Date.now()
+  let outputLines = 0
 
   if (mode === "github") {
-    // GitHub Actions folds long output; each step gets a ::group:: so the run log reads like a TUI.
+    // GitHub folds long output; each step gets a ::group:: so the run log reads like a TUI.
     write("::group::opencode agent")
   }
 
@@ -100,20 +130,59 @@ export function createRenderer(mode: RenderMode = "github", out: NodeJS.Writable
     toolLine(icon, title, detail) {
       const suffix = detail ? c(ANSI.dim, ` (${detail})`) : ""
       write(`${c(ANSI.magenta, icon)} ${c(ANSI.bold, title)}${suffix}`)
+      outputLines = 0
+    },
+    toolOutput(text) {
+      const body = text.trimEnd()
+      if (!body) return
+      // Bounded: a `grep` across a monorepo can return megabytes, and pasted into
+      // a log it buries the line above it. The first and last parts are kept
+      // because a failure is usually at one end.
+      const lines = body.split("\n")
+      const max = 40
+      const shown = lines.length <= max ? lines : [...lines.slice(0, 20), c(ANSI.dim, `… ${lines.length - max} more lines`), ...lines.slice(-19)]
+      for (const line of shown) write(c(ANSI.dim, `   │ ${line}`))
+      outputLines = shown.length
+    },
+    thinking(text) {
+      const block = text.trim()
+      if (!block) return
+      write(c(ANSI.dim, "💭 ") + c(ANSI.dim, block))
+    },
+    text(chunk) {
+      if (!chunk) return
+      // Assistant prose is the answer, so it is printed as it arrives rather than
+      // buffered: a long answer that only appears at the end reads as a hang.
+      write(chunk.trimEnd())
     },
     note(text) {
       write(c(ANSI.dim, text))
     },
-    summary({ model, cost, tokens, durationMs, tools }) {
+    step(detail) {
+      write("")
+      write(c(ANSI.dim, `── ${detail}`))
+      started = Date.now()
+    },
+    summary({ model, cost, tokens, durationMs, tools, reasoning }) {
+      const seconds = durationMs / 1000
+      const out = tokens.output ?? 0
+      // Throughput is tokens per second of wall time, which is what a reader
+      // comparing models actually wants; cost per run answers the other question.
+      const rate = seconds > 0 && out > 0 ? `${(out / seconds).toFixed(1)} tok/s` : null
       const parts = [
         model ? `model ${model}` : null,
         `$${cost.toFixed(4)}`,
-        tokens.input !== undefined ? `${fmt(tokens.input)} in / ${fmt(tokens.output ?? 0)} out` : null,
+        tokens.input !== undefined ? `${fmt(tokens.input)} in` : null,
+        out ? `${fmt(out)} out` : null,
+        reasoning ? `${fmt(reasoning)} reasoning` : null,
+        rate,
         `${tools} tool${tools === 1 ? "" : "s"}`,
-        `${(durationMs / 1000).toFixed(1)}s`,
+        `${seconds.toFixed(1)}s`,
       ].filter(Boolean)
       write("")
       write(c(ANSI.green, "✓ ") + c(ANSI.dim, parts.join(" · ")))
+    },
+    close() {
       if (mode === "github") write("::endgroup::")
     },
   }
@@ -122,7 +191,7 @@ export function createRenderer(mode: RenderMode = "github", out: NodeJS.Writable
 function fmt(value: number) {
   if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`
   if (value >= 1_000) return `${(value / 1_000).toFixed(1)}k`
-  return String(value)
+  return String(Math.round(value))
 }
 
 /** Map an OpenCode tool name to a compact TUI-style line. */
@@ -191,6 +260,10 @@ export async function runOpencode(options: RunOptions): Promise<RunResult> {
   env.CI = env.CI ?? "true"
 
   const args = ["run", "--format", "json"]
+  // `--thinking` is what makes the reasoning blocks appear in the stream at all;
+  // without it OpenCode omits them and the log looks like the agent did nothing
+  // between two tool calls.
+  if (options.thinking !== false) args.push("--thinking")
   if (options.model) args.push("--model", options.model)
   if (options.agent) args.push("--agent", options.agent)
   if (options.auto) args.push("--auto")
@@ -202,6 +275,7 @@ export async function runOpencode(options: RunOptions): Promise<RunResult> {
   const executable = options.executable ?? env.OPENCODE_BIN ?? "opencode2"
   const renderer = options.live ? createRenderer((env.OPENCODE_LOG_STYLE as RenderMode) ?? "github") : null
 
+  let reasoning = ""
   const result: RunResult = {
     ok: false,
     exitCode: -1,
@@ -231,7 +305,9 @@ export async function runOpencode(options: RunOptions): Promise<RunResult> {
       switch (event.type) {
         case "step_start": {
           const model = part?.model?.id ?? event.model?.id
-          renderer?.note(`> ${part?.agent ?? options.agent ?? "build"}${model ? ` · ${model}` : ""}`)
+          const agent = part?.agent ?? options.agent ?? "build"
+          renderer?.note("")
+          renderer?.note(`┌ ${agent}${model ? ` · ${model}` : ""}`)
           break
         }
         case "text": {
@@ -239,11 +315,17 @@ export async function runOpencode(options: RunOptions): Promise<RunResult> {
           if (chunk) {
             result.text += chunk
             result.chunks.push(chunk)
+            renderer?.text(chunk)
           }
           break
         }
         case "reasoning": {
-          // Reasoning stays out of the final answer; the live log keeps it dim.
+          // Reasoning never reaches the final answer, but it is the only place
+          // that says *why* a tool was called. Kept in the log, dimmed.
+          const chunk = part?.text ?? ""
+          if (!chunk) break
+          reasoning += chunk
+          renderer?.thinking(chunk)
           break
         }
         case "tool_use": {
@@ -261,7 +343,10 @@ export async function runOpencode(options: RunOptions): Promise<RunResult> {
           if (renderer) {
             const view = describeTool(name, input)
             renderer.toolLine(view.icon, view.title, view.detail)
-            if (entry.status === "error" && entry.error) renderer.note(`  ${c(ANSI.red, entry.error.split("\n")[0])}`)
+            // The result is the reason to read the log at all: a failing test, a
+            // rejected permission and an empty grep all look identical without it.
+            if (entry.status === "error" && entry.error) renderer.toolOutput(`error: ${entry.error}`)
+            else if (entry.output) renderer.toolOutput(entry.output)
           }
           break
         }
@@ -271,6 +356,12 @@ export async function runOpencode(options: RunOptions): Promise<RunResult> {
           result.tokens.input = (result.tokens.input ?? 0) + Number(tokens.input ?? 0)
           result.tokens.output = (result.tokens.output ?? 0) + Number(tokens.output ?? 0)
           result.tokens.reasoning = (result.tokens.reasoning ?? 0) + Number(tokens.reasoning ?? 0)
+          // One line per step, so a stalled run shows which step stopped.
+          if (renderer && Number(part?.cost ?? 0) >= 0) {
+            const inTok = Number(tokens.input ?? 0)
+            const outTok = Number(tokens.output ?? 0)
+            renderer.note(`└ step · ${fmt(inTok)} in / ${fmt(outTok)} out · $${Number(part?.cost ?? 0).toFixed(4)}`)
+          }
           break
         }
         case "retry": {
@@ -334,7 +425,9 @@ export async function runOpencode(options: RunOptions): Promise<RunResult> {
         tokens: result.tokens as Record<string, number>,
         durationMs: result.durationMs,
         tools: result.tools.length,
+        reasoning: reasoning.length,
       })
+      renderer?.close()
       resolve(result)
     })
   })
