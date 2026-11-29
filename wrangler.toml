@@ -19,6 +19,17 @@ TARGET_REPO = "eduardo191-star/opencode-actions"
 [observability]
 enabled = true
 
+# One delivery id, one run. GitHub retries a failed delivery with the same
+# `X-GitHub-Delivery`, so without this a retry posts a second review comment.
+# SQLite-backed because the Workers Free plan only offers that backend.
+[[durable_objects.bindings]]
+name = "DELIVERY_GUARD"
+class_name = "DeliveryGuard"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["DeliveryGuard"]
+
 # Secrets the worker needs, set once and never committed:
 #
 #   WEBHOOK_SECRET   the value GitHub signs with; the app and worker must agree

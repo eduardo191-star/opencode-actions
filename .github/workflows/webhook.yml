@@ -76,7 +76,7 @@ jobs:
           echo "value=$secret" >> "$GITHUB_OUTPUT"
 
       - name: Test the worker
-        run: node --test test/webhook.test.ts
+        run: node --test test/webhook.test.ts test/delivery-guard.test.ts
 
       - name: Deploy
         id: deploy

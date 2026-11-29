@@ -22,6 +22,10 @@
  * plain deployment keeps working.
  */
 
+import { DeliveryGuard } from "./delivery-guard.js"
+
+export { DeliveryGuard }
+
 const encoder = new TextEncoder()
 
 /** Strip the PEM armour and decode the DER body. */
@@ -322,6 +326,45 @@ export function trimPayload(event, payload) {
 
 // ---------------------------------------------------------------- handler
 
+/**
+ * Claim a delivery, so a retry never becomes a second run.
+ *
+ * The guard is optional on purpose: a deployment without the Durable Object
+ * binding keeps working, it simply cannot tell a retry from a new event. Failing
+ * the whole webhook because a binding is missing would turn a missing
+ * optimisation into an outage.
+ */
+async function claimDelivery(env, delivery, kind) {
+  if (!env.DELIVERY_GUARD || !delivery) return { claimed: true, guarded: false }
+  try {
+    const id = env.DELIVERY_GUARD.idFromName("global")
+    const stub = env.DELIVERY_GUARD.get(id)
+    const response = await stub.fetch(`https://guard/claim?id=${encodeURIComponent(delivery)}&kind=${encodeURIComponent(kind)}`)
+    const body = await response.json()
+    return { claimed: Boolean(body.claim), guarded: true, reason: body.reason }
+  } catch (error) {
+    // A guard that cannot be reached must not block deliveries.
+    console.error(`delivery guard unavailable: ${error.message}`)
+    return { claimed: true, guarded: false }
+  }
+}
+
+/**
+ * Forget a delivery whose dispatch failed.
+ *
+ * Without this, a 502 would poison the id: GitHub retries, the guard says
+ * "duplicate", and the retry that was supposed to recover is dropped.
+ */
+async function releaseDelivery(env, delivery) {
+  if (!env.DELIVERY_GUARD || !delivery) return
+  try {
+    const stub = env.DELIVERY_GUARD.get(env.DELIVERY_GUARD.idFromName("global"))
+    await stub.fetch(`https://guard/release?id=${encodeURIComponent(delivery)}`)
+  } catch {
+    /* the record expires on its own */
+  }
+}
+
 export default {
   async fetch(request, env) {
     if (request.method !== "POST") return new Response("method not allowed", { status: 405 })
@@ -344,6 +387,13 @@ export default {
 
     const repo = payload.repository?.full_name ?? env.TARGET_REPO
 
+    // A redelivery is the same event, not a new one. Claiming happens after the
+    // signature check, so an unauthenticated request cannot burn an id.
+    const claim = await claimDelivery(env, delivery, event)
+    if (!claim.claimed) {
+      return new Response(null, { status: 204, headers: { "x-opencode-skip": claim.reason ?? "duplicate" } })
+    }
+
     // 1. A repository needs the bot installed.
     if (shouldInstall(event)) {
       if (event === "repository" && !repositoryActionWorthInstalling(payload.action)) {
@@ -361,11 +411,13 @@ export default {
         })
         if (!result.ok) {
           console.error(`install dispatch failed: ${result.error}`)
+          await releaseDelivery(env, delivery)
           return Response.json({ ok: false, event, error: result.error }, { status: 502 })
         }
         return Response.json({ ok: true, dispatched: "install-requested", repository: repo }, { status: 202 })
       } catch (error) {
         console.error(`install dispatch error: ${error.message}`)
+        await releaseDelivery(env, delivery)
         return Response.json({ ok: false, event, error: error.message }, { status: 500 })
       }
     }
@@ -378,11 +430,13 @@ export default {
       const result = await dispatch(env, repo, "bot-event", { ...trimPayload(event, payload), delivery })
       if (!result.ok) {
         console.error(`event dispatch failed: ${result.error}`)
+        await releaseDelivery(env, delivery)
         return Response.json({ ok: false, event, error: result.error }, { status: 502 })
       }
       return Response.json({ ok: true, dispatched: "bot-event", event: decision.event, repository: repo }, { status: 202 })
     } catch (error) {
       console.error(`event dispatch error: ${error.message}`)
+      await releaseDelivery(env, delivery)
       return Response.json({ ok: false, event, error: error.message }, { status: 500 })
     }
   },

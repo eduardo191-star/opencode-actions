@@ -100,13 +100,37 @@ export async function configureIdentity(cwd: string, config: BotConfig) {
   await git(cwd, ["config", "user.email", `${name}-bot@users.noreply.github.com`])
 }
 
+/**
+ * The marker that keeps a bot commit from triggering the bot.
+ *
+ * Every commit made from a workflow is pushed with the workflow's token, and
+ * GitHub does not start a new workflow run for an `GITHUB_TOKEN` push — but it
+ * *does* start one when the run is dispatched by the app, and it always starts
+ * one for a pull request branch. Without a marker, each commit the bot makes can
+ * start the workflow that made it, and the repository spins.
+ *
+ * `[skip ci]` is GitHub's own opt-out and is respected by every workflow, which
+ * is why it is used instead of a private convention: a repository with its own
+ * CI gets the same protection without being told.
+ */
+export const SKIP_CI = "[skip ci]"
+
+/** True when a commit is one the bot made, and so must not re-trigger it. */
+export function isBotCommit(message: string): boolean {
+  return message.includes(SKIP_CI)
+}
+
 export async function commitAll(cwd: string, message: string, config: BotConfig) {
   const owner = await state(cwd)
   if (!owner.dirty) return null
   assertWorkflowWrites(config, owner.changedFiles)
   await configureIdentity(cwd, config)
   const trailer = bot(config).commit_trailer
-  const full = trailer ? `${message}\n\n${trailer}` : message
+  // The marker goes on the subject line, where GitHub reads it. A trailer is
+  // still honoured, but it is not a reliable place to put `[skip ci]`.
+  const subject = message.split("\n")[0] ?? message
+  const first = isBotCommit(subject) ? message : `${subject} ${SKIP_CI}${message.slice(subject.length)}`
+  const full = trailer ? `${first}\n\n${trailer}` : first
   await git(cwd, ["add", "-A"])
   const result = await git(cwd, ["commit", "-m", full])
   if (result.code !== 0) throw new Error(`git commit failed: ${result.stderr}`)
