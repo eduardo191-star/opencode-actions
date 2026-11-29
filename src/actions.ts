@@ -27,7 +27,7 @@ import {
   type ReviewResult,
 } from "./format.js"
 import { assertBranchWrites, assertWorkflowWrites, commitAll, git, push, sanitize, state } from "./git.js"
-import { helpText, canRun, type ActorContext } from "./commands.js"
+import { helpText, canRun, parseInvocation, type ActorContext } from "./commands.js"
 import { findPullForBranch, implementIssue, issueFromText, workBranch } from "./implement.js"
 import { closeLinkedIssues, commentMerge, mergeWithReason, react, REACTIONS, subjectFor } from "./signals.js"
 import { reviewThreadPrompt, replyToReviewThread, threadContext, wantsFix } from "./review-thread.js"
@@ -544,8 +544,6 @@ function compiledFor(config: BotConfig, mode: TaskMode) {
 }
 
 function parseCommandBody(config: BotConfig, body: string) {
-  // Imported lazily to keep the module graph small for the MCP entry point.
-  const { parseInvocation } = require("./commands.js") as typeof import("./commands.js")
   return parseInvocation(body, config)
 }
 
