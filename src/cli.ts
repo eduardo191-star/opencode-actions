@@ -92,6 +92,14 @@ async function main() {
     log(`provider credentials available for ${auth.provider}`)
   }
 
+  // The command reference is generated from the same function that answers a
+  // bare `/` in a comment, so the document and the bot cannot disagree about
+  // which commands exist or what they do.
+  if (options.mode === "commands" || options.mode === "help") {
+    process.stdout.write(helpText(config) + "\n")
+    return
+  }
+
   if (options.mode === "config") {
     const compiled = compileConfig(config, { mode: "review", workspace })
     process.stdout.write(
