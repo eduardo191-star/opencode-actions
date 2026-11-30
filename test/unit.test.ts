@@ -78,9 +78,12 @@ test("merging user config preserves untouched defaults", () => {
 
 // ------------------------------------------------------------------ commands
 
-test("command parsing ignores fenced blocks and unknown commands", () => {
+test("command parsing ignores fenced blocks and answers unknown commands", () => {
+  // A command quoted inside a code block is documentation, not a request.
   assert.equal(parseInvocation("```\n/bot review\n```", DEFAULT_CONFIG), null)
-  assert.equal(parseInvocation("/bot deploy-prod", DEFAULT_CONFIG), null)
+  // An unknown word after the prefix is a typo. It used to be ignored in
+  // silence, which looks exactly like the bot being down.
+  assert.equal(parseInvocation("/bot deploy-prod", DEFAULT_CONFIG)?.command, "help")
 })
 
 test("command parsing extracts the command and its arguments", () => {
@@ -1118,4 +1121,33 @@ test("no agent is given a step limit", async () => {
       assert.equal(agent.steps, undefined, `${name} has a step limit in ${mode}`)
     }
   }
+})
+
+// ---------------------------------------------------- the command is findable
+
+// GitHub's `/` palette is closed to apps: only GitHub's own commands appear in
+// it. So the text path has to be complete — typing `/` alone, `/bot`, or a
+// mention with nothing after it must answer with the list.
+test("typing the prefix alone lists the commands", async () => {
+  const { parseInvocation } = await import("../dist/commands.js")
+
+  for (const body of ["/", "/bot", "/bot ", "@opencode", "@opencode /"]) {
+    assert.equal(parseInvocation(body, DEFAULT_CONFIG)?.command, "help", body)
+  }
+
+  // A mistyped command answers with the list instead of saying nothing, which is
+  // indistinguishable from the bot being down.
+  assert.equal(parseInvocation("/bot reveiw this", DEFAULT_CONFIG)?.command, "help")
+})
+
+test("the help text is grouped and names the configured model", async () => {
+  const { helpText } = await import("../dist/commands.js")
+  const text = helpText(DEFAULT_CONFIG)
+
+  assert.match(text, /\*\*Change the code\*\*/)
+  assert.match(text, /`\/bot fix`/)
+  assert.match(text, /#high/)
+  // The list is generated from the enabled set, so a disabled command stays out.
+  const limited = { ...DEFAULT_CONFIG, bot: { ...DEFAULT_CONFIG.bot, commands: { enabled: ["help"] } } } as any
+  assert.ok(!helpText(limited).includes("`/bot merge`"))
 })

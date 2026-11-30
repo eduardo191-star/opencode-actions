@@ -132,12 +132,26 @@ export function parseInvocation(body: string, config: BotConfig): CommandInvocat
     const trimmed = line.trim()
     const lower = trimmed.toLowerCase()
 
+    // A bare prefix is a request to be told what is available — typing `/` and
+    // stopping is how anyone starts. Answering it with the list is the closest a
+    // third-party app can get to GitHub's own command palette, which is closed to
+    // apps: only GitHub's commands appear in it.
+    if (lower === prefix || lower === `${prefix}/` || lower === "/") {
+      const help = invocation("help", [], trimmed)
+      if (help) return help
+    }
+
     // `/bot review` and `/oc review`.
     if (lower.startsWith(prefix)) {
       const [head = "", ...args] = trimmed.slice(prefix.length).trim().split(/\s+/)
       if (!head) continue
       const found = invocation(head.replace(/^@/, "").toLowerCase(), args, trimmed)
       if (found) return found
+      // An unknown word after the prefix is a mistyped command, not prose. It
+      // used to `continue` — the bot said nothing at all, which is identical to
+      // the bot being down. Answering with the list is the useful failure.
+      const help = invocation("help", [], trimmed)
+      if (help) return help
       continue
     }
 
@@ -155,8 +169,14 @@ export function parseInvocation(body: string, config: BotConfig): CommandInvocat
       if (!/[\s,;:!?.()\[\]{}]/.test(after)) continue
 
       const rest = trimmed.slice(at + handle.length).trim().replace(/^[,;:!?.]+/, "").trim()
+      // A mention followed by a slash is the same request as a bare prefix: the
+      // person typed what they type everywhere else.
+      if (!rest || rest === "/") {
+        const help = invocation("help", [], trimmed)
+        if (help) return help
+      }
       const [head = "", ...args] = rest.split(/\s+/)
-      const command = head.replace(/^@/, "").toLowerCase()
+      const command = head.replace(/^[@/]+/, "").toLowerCase()
 
       if (command) {
         const found = invocation(command, args, trimmed)
@@ -202,13 +222,83 @@ export function canRun(config: BotConfig, invocation: CommandInvocation, actor: 
   return { ok: false, reason: `\`${actor.login}\` is not in \`commands.allow_users\` / \`allow_teams\`.` }
 }
 
+/**
+ * The command list, as a person types it.
+ *
+ * This is the closest a third-party app can get to GitHub's `/` palette: that
+ * menu is closed to apps, only GitHub's own commands appear in it. So the answer
+ * is to make the text path complete — typing `/` alone, `/bot`, or a mention
+ * with nothing after it returns this, and an unknown command returns it instead
+ * of silence.
+ *
+ * Grouped by what the reader is trying to do, because a flat list of twenty
+ * commands is a wall. The prefix shown is the one configured, not a hard-coded
+ * `/bot`.
+ */
 export function helpText(config: BotConfig) {
   const prefix = botLayer(config).commands?.prefix ?? "/bot"
   const enabled = new Set(botLayer(config).commands?.enabled ?? KNOWN_COMMANDS)
-  const lines = [`**Commands** — comment \`${prefix} <command>\` on an issue or PR.`, ""]
-  for (const command of KNOWN_COMMANDS) {
-    if (!enabled.has(command)) continue
-    lines.push(`- \`${prefix} ${command}\` — ${COMMAND_HELP[command]}`)
+  const model = botLayer(config).model?.id
+  const groups: { title: string; commands: KnownCommand[] }[] = [
+    {
+      title: "Change the code",
+      commands: ["implement", "fix", "continue", "test", "docs", "rebase"],
+    },
+    {
+      title: "Read and describe",
+      commands: ["review", "explain", "describe", "sync", "triage", "answer"],
+    },
+    {
+      title: "Pull requests",
+      commands: ["merge"],
+    },
+    {
+      title: "Issue bookkeeping",
+      commands: ["label", "assign", "close", "reopen", "stop"],
+    },
+    {
+      title: "This menu",
+      commands: ["help"],
+    },
+  ]
+
+  const lines = [`### Commands`, "", `Write \`${prefix} <command>\` in a comment, or mention the bot. Examples:`, ""]
+  lines.push("```")
+  lines.push(`${prefix} fix the null check in loader.ts`)
+  lines.push(`${prefix} review @free-pi/deepseek-v4.1-flash#high`)
+  lines.push(`${prefix} implement` + "   # on an issue: branch, PR, commits")
+  lines.push("```")
+  lines.push("")
+
+  for (const group of groups) {
+    const shown = group.commands.filter((command) => enabled.has(command))
+    if (!shown.length) continue
+    lines.push(`**${group.title}**`, "")
+    for (const command of shown) {
+      lines.push(`- \`${prefix} ${command}\` — ${COMMAND_HELP[command]}`)
+    }
+    lines.push("")
+  }
+
+  lines.push(
+    "Choose a model for one request by naming it in the message:",
+    "",
+    "```",
+    `@free-pi/deepseek-v4.1-flash#high     # a model and a reasoning level`,
+    `--reasoning low                       # only the level`,
+    `--model free-pi/deepseek-v4.1-flash   # only the model`,
+    "```",
+  )
+  if (model) {
+    // The per-task models matter more than the default: they are what actually
+    // runs, and a reader choosing one for a single request needs to know the
+    // starting point for the task they are about to ask for.
+    lines.push("", `Configured: \`${model}\`.`)
+    const tasks = botLayer(config).model?.tasks ?? {}
+    const overrides = Object.entries(tasks).filter(([, value]) => value && value !== model)
+    if (overrides.length) {
+      lines.push("", "Per task:", "", ...overrides.map(([task, value]) => `- \`${task}\` → \`${value}\``))
+    }
   }
   return lines.join("\n")
 }
