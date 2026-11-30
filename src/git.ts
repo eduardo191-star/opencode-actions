@@ -336,9 +336,22 @@ export async function push(cwd: string, branch: string, config: BotConfig, optio
     // not where to set it.
     if (/without `workflows` permission|workflows permission/i.test(detail)) {
       const files = [...detail.matchAll(/workflow `([^`]+)`/g)].map((match) => match[1])
+      // Two very different causes, and the message has to say which.
+      //
+      // `workflows: write` is a **GitHub App** permission. It is not a key in a
+      // workflow's `permissions:` block, where it makes GitHub fail to parse the
+      // generated file — which is what this message used to tell people to do.
+      //
+      // The other cause is this run writing a workflow file at all: the default
+      // token of a workflow cannot be granted that, so it is refused regardless
+      // of the app's permissions. That is a task that should not touch `.github/`
+      // and is reported as such.
       throw new Error(
-        `git push rejected: GitHub refuses a push that changes ${files.length ? files.join(", ") : "a workflow file"} unless the credential has the \`workflows\` scope. ` +
-          `Grant the app "Workflows: Read and write" at https://github.com/settings/apps/${process.env.OPENCODE_APP_SLUG ?? "opencode-actions-bot-new"}/permissions, accept the new permissions for the installation, and make sure the workflow's \`permissions:\` block includes \`workflows: write\`.`,
+        `git push rejected: the app is not allowed to change workflow files (${files.length ? files.join(", ") : "a workflow file"}).\n` +
+          `This is a GitHub App permission — not a key in the workflow's \`permissions:\` block, where it is invalid and stops the workflow from parsing.\n` +
+          `  · The app needs "Workflows: Read and write": https://github.com/settings/apps/${process.env.OPENCODE_APP_SLUG ?? "opencode-actions-bot-new"}/permissions\n` +
+          `  · The installation then has to be updated to accept it: https://github.com/settings/installations\n` +
+          `  · If the app already has it, this change is the bot editing \`.github/workflows/\`, which it should not do during an issue; ask for the workflow change explicitly.`,
       )
     }
     if (/non-fast-forward|fetch first|rejected/i.test(detail)) {
