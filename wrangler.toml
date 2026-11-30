@@ -12,6 +12,15 @@ main = "webhook/worker.js"
 compatibility_date = "2026-01-01"
 workers_dev = true
 
+# The address GitHub POSTs to. A custom domain rather than a route on the apex:
+# the apex already belongs to another Worker, and a domain binding creates its own
+# DNS record, so it cannot collide with anything else on the zone.
+#
+# Kept in step with the app's webhook URL — a mismatch is every delivery rejected,
+# and the app page is the only place that number lives. Changing it means updating
+# both, which is why it is written here rather than in a dashboard field.
+routes = [{ pattern = "hook.echosmart.me", custom_domain = true }]
+
 [vars]
 # The app's login is `${slug}[bot]`; a bare `[bot]` match would also catch
 # github-actions and any other app. Keep in step with the registered app.

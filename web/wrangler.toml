@@ -16,6 +16,15 @@ main = "worker/index.ts"
 compatibility_date = "2026-01-01"
 workers_dev = true
 
+# The address people sign in at. The workers.dev hostname still works, which is
+# what the health check and the first deploy use before DNS settles, but the OAuth
+# callback is registered against this one.
+#
+# **Both** have to be registered as callback URLs on the GitHub App:
+# `https://bot.echosmart.me/api/auth/callback` and the workers.dev equivalent, or
+# signing in from one of them is refused with a redirect_uri mismatch.
+routes = [{ pattern = "bot.echosmart.me", custom_domain = true }]
+
 # The build output. `not_found_handling` is what makes a client-side route such as
 # /runs/123 work on a refresh: without it the request is a 404 from the asset
 # layer and the SPA never boots.

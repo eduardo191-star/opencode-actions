@@ -133,9 +133,10 @@ export const ENV: EnvEntry[] = [
     name: "OPENCODE_DASHBOARD_URL",
     kind: "variable",
     description: "Where a run sends its trace and opens its live room. Empty disables both.",
-    // The workers.dev hostname of the deployed Worker. A custom domain can replace
-    // it by editing this line; the value is a URL, not a credential.
-    source: "literal:https://opencode-actions-web.ealvarado3677.workers.dev",
+    // The custom domain, not the workers.dev hostname: the OAuth callback is
+    // registered per hostname, and a trace sent to one while people sign in at the
+    // other is two deployments pretending to be one.
+    source: "literal:https://bot.echosmart.me",
   },
   {
     name: "OPENCODE_DASHBOARD_SECRET",
