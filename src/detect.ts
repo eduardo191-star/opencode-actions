@@ -189,13 +189,14 @@ export function workflowPermissions(options: { contents: "read" | "write" }): st
     "  pages: write",
     "  security-events: write",
     "  models: read",
-    // Without this, a push that touches `.github/workflows/` is refused with
-    // "refusing to allow a GitHub App to create or update workflow ... without
-    // `workflows` permission". The app's own installation token carries the
-    // scope, but this block caps `GITHUB_TOKEN`, which is the credential any
-    // fallback path uses -- and a task that legitimately edits a workflow would
-    // fail at the push, after the agent had already done the work.
-    "  workflows: write",
+    // NOT `workflows: write`. It reads like the scope that lets a push touch
+    // `.github/workflows/`, but it is not one of the keys `permissions:` accepts:
+    // GitHub answers the whole workflow with "Unexpected value 'workflows'" and
+    // refuses to parse it, so *no run starts at all* -- a repository dispatch is
+    // still acknowledged with 204, which makes it look like the worker failed.
+    // `workflows` is a GitHub App permission, granted on the app, not here; this
+    // block only caps GITHUB_TOKEN, which carries `contents: write` and already
+    // covers workflow files.
   ].join("\n")
 }
 

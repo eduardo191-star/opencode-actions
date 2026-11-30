@@ -1401,3 +1401,43 @@ test("the concurrency group is per thread, not per repository", async () => {
   // And a group that is only the repository is the bug itself.
   assert.ok(!/group:\s*opencode-[^\n]*repository\.full_name\s*}}/.test(line) || /run_id/.test(line))
 })
+
+// ------------------------------------------------- the permissions block keys
+
+// `permissions:` accepts a fixed set of keys and rejects the whole workflow for
+// anything else. `workflows` reads like the right one — it is a GitHub App
+// permission — and GitHub's answer is "Unexpected value 'workflows'": the
+// workflow does not parse, so no run starts, while a repository dispatch is
+// still acknowledged with 204. That makes a broken template look like a broken
+// worker, which is exactly how this cost an afternoon.
+test("the workflow permissions block uses only scopes GitHub accepts", async () => {
+  const { workflowPermissions } = await import("../dist/detect.js")
+
+  // https://docs.github.com/actions/using-workflows/workflow-syntax-for-github-actions#permissions
+  const valid = new Set([
+    "actions",
+    "attestations",
+    "checks",
+    "contents",
+    "deployments",
+    "discussions",
+    "id-token",
+    "issues",
+    "models",
+    "packages",
+    "pages",
+    "pull-requests",
+    "repository-projects",
+    "security-events",
+    "statuses",
+  ])
+
+  for (const contents of ["read", "write"] as const) {
+    const block = workflowPermissions({ contents })
+    for (const line of block.split("\n").filter(Boolean)) {
+      const [key, value] = line.trim().split(":").map((part) => part.trim())
+      assert.ok(valid.has(key!), `"${key}" is not a permission GitHub accepts`)
+      assert.ok(["read", "write", "none"].includes(value!), `${key} has an unexpected value ${value}`)
+    }
+  }
+})
