@@ -62,6 +62,12 @@ export interface EnvEntry {
    * the Worker has the same value the repositories do.
    */
   workers?: string[]
+  /**
+   * The name the Worker binding actually uses, when it differs from the
+   * repository's. GitHub reserves the `GITHUB_` prefix for secrets, so anything
+   * that must be called that has to travel under another name.
+   */
+  binding?: string
 }
 
 /**
@@ -158,10 +164,17 @@ export const ENV: EnvEntry[] = [
     publishingOnly: true,
   },
   {
-    name: "GITHUB_CLIENT_SECRET",
+    // Named for GitHub's rule, not the Worker's: a repository secret may not start
+    // with `GITHUB_` (422), so the value travels as `OAUTH_CLIENT_SECRET` and is
+    // uploaded to the Worker as `GITHUB_CLIENT_SECRET`, which is what it reads.
+    //
+    // The value itself only GitHub can produce (app settings → "Generate a new
+    // client secret"), and it is shown once.
+    name: "OAUTH_CLIENT_SECRET",
+    binding: "GITHUB_CLIENT_SECRET",
     kind: "secret",
     workers: ["opencode-actions-web"],
-    description: "The app's OAuth client secret. Only GitHub can generate it.",
+    description: "The app's OAuth client secret, uploaded to the Worker as GITHUB_CLIENT_SECRET.",
     source: `file:${join(CONFIG, "github-client-secret.txt")}`,
   },
   {

@@ -93,7 +93,9 @@ test("deployed Worker has the secrets it reads", () => {
   // the bindings it reads, and a missing one is a Worker that throws on its first
   // request instead of failing at deploy time.
   const expectations: Record<string, string[]> = {
-    "opencode-actions-web": ["GITHUB_CLIENT_SECRET", "SESSION_SECRET", "TRACE_SECRET"],
+    // Uploaded as `GITHUB_CLIENT_SECRET`; carried between repositories as
+    // `OAUTH_CLIENT_SECRET` because GitHub reserves the `GITHUB_` prefix.
+    "opencode-actions-web": ["OAUTH_CLIENT_SECRET", "SESSION_SECRET", "TRACE_SECRET"],
     // `APP_ID` and `APP_SLUG` come from `wrangler.toml [vars]`, not from here.
     "opencode-actions": ["APP_PRIVATE_KEY", "WEBHOOK_SECRET"],
   }
@@ -105,6 +107,15 @@ test("deployed Worker has the secrets it reads", () => {
     for (const name of required) {
       assert.ok(names.includes(name), `${worker} reads ${name} and the manifest does not upload it`)
     }
+  }
+})
+
+test("no secret name starts with GITHUB_", () => {
+  // GitHub answers 422 "Secret names must not start with GITHUB_" and the sync
+  // reports it as one failed repository, once per run, forever. Cheaper to catch
+  // here than to read that error and not know which value it meant.
+  for (const entry of ENV) {
+    assert.ok(!entry.name.startsWith("GITHUB_"), `${entry.name}: use a binding name instead`)
   }
 })
 
@@ -142,7 +153,7 @@ test("the trace secret is one value in both directions", () => {
 })
 
 test("a missing value is null, not an empty string", () => {
-  const missing = ENV.find((entry) => entry.name === "GITHUB_CLIENT_SECRET")
+  const missing = ENV.find((entry) => entry.name === "OAUTH_CLIENT_SECRET")
   assert.ok(missing)
   // No file on CI, so this is null there — the point is that it is reported as
   // absent rather than written as an empty secret.

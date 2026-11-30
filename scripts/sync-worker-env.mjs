@@ -95,12 +95,14 @@ for (const worker of workers) {
 
   for (const [name, value] of names) {
     if (dryRun) {
-      console.log(`  would upload ${name}`)
+      const binding = entries.find((entry) => entry.name === name)?.binding ?? name
+      console.log(`  would upload ${binding}`)
       continue
     }
-    const result = await put(worker, name, value)
+    const binding = entries.find((entry) => entry.name === name)?.binding ?? name
+    const result = await put(worker, binding, value)
     if (result.ok) {
-      console.log(`  ✓ ${name}`)
+      console.log(`  ✓ ${binding}${binding === name ? "" : ` (from ${name})`}`)
     } else if (result.message?.includes("does not exist")) {
       // The endpoint only exists after the script does: the deploy creates the
       // Worker, the secrets follow it. Not an error to retry with a backoff.

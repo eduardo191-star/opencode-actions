@@ -121,7 +121,10 @@ jobs:
           OPENCODE_APP_PRIVATE_KEY: ${{ secrets.OPENCODE_APP_PRIVATE_KEY }}
           OPENCODE_WEBHOOK_SECRET: ${{ secrets.OPENCODE_WEBHOOK_SECRET }}
           OPENCODE_DASHBOARD_SECRET: ${{ secrets.OPENCODE_DASHBOARD_SECRET }}
-          GITHUB_CLIENT_SECRET: ${{ secrets.GITHUB_CLIENT_SECRET }}
+          # Not `GITHUB_CLIENT_SECRET`: GitHub reserves the prefix for repository
+          # secrets, so the value travels under this name and is uploaded to the
+          # Worker as `GITHUB_CLIENT_SECRET`, which is what it reads.
+          OAUTH_CLIENT_SECRET: ${{ secrets.OAUTH_CLIENT_SECRET }}
         run: |
           set -euo pipefail
           export HOME="$RUNNER_TEMP/home"
@@ -131,7 +134,7 @@ jobs:
           printf '%s\n' "$OPENCODE_APP_PRIVATE_KEY"   > "$HOME/.config/opencode/app-opencode-actions-bot-new.pem"
           printf '%s\n' "$OPENCODE_WEBHOOK_SECRET"    > "$HOME/.config/opencode/webhook-secret.txt"
           printf '%s\n' "$OPENCODE_DASHBOARD_SECRET"  > "$HOME/.config/opencode/dashboard-trace-secret.txt"
-          printf '%s\n' "$GITHUB_CLIENT_SECRET"       > "$HOME/.config/opencode/github-client-secret.txt"
+          printf '%s\n' "$OAUTH_CLIENT_SECRET"        > "$HOME/.config/opencode/github-client-secret.txt"
           chmod 600 "$HOME/.config/opencode"/*
 
           node scripts/sync-worker-env.mjs ${{ inputs.dry_run && '--dry-run' || '' }}
