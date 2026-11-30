@@ -1,6 +1,9 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { createVerify, generateKeyPairSync } from "node:crypto"
+import { readFileSync } from "node:fs"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
 import { parseYaml, parseConfigText, mergeConfig } from "../dist/loader.js"
 import { DEFAULT_CONFIG } from "../dist/config.js"
 import { parseInvocation, canRun } from "../dist/commands.js"
@@ -1150,4 +1153,21 @@ test("the help text is grouped and names the configured model", async () => {
   // The list is generated from the enabled set, so a disabled command stays out.
   const limited = { ...DEFAULT_CONFIG, bot: { ...DEFAULT_CONFIG.bot, commands: { enabled: ["help"] } } } as any
   assert.ok(!helpText(limited).includes("`/bot merge`"))
+})
+
+// ------------------------------------------------------- the published binary
+
+// npm links a `bin` entry by writing a shell shim that execs the file. Without a
+// shebang the shell reads JavaScript as shell, and every `npx`/global install
+// fails with `syntax error near unexpected token '('` — which is what happened
+// to `--mode commands` in CI while the action itself kept working, because the
+// action invokes the file with `node` and never notices.
+test("every published bin starts with a node shebang", () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), "..")
+  const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { bin: Record<string, string> }
+
+  for (const [name, target] of Object.entries(pkg.bin)) {
+    const first = readFileSync(join(root, target), "utf8").split("\n")[0]
+    assert.equal(first, "#!/usr/bin/env node", `${name} (${target}) has no shebang`)
+  }
 })

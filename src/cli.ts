@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 import { readFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { existsSync } from "node:fs"
