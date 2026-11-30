@@ -28,7 +28,11 @@ routes = [{ pattern = "bot.echosmart.me", custom_domain = true }]
 # The build output. `not_found_handling` is what makes a client-side route such as
 # /runs/123 work on a refresh: without it the request is a 404 from the asset
 # layer and the SPA never boots.
-assets = { directory = "./dist", binding = "ASSETS", not_found_handling = "single-page-application" }
+# `run_worker_first` is what makes the redirect above work at all. By default an
+# asset request is answered by the asset layer *before* the Worker runs, so `/` was
+# served from the stale hostname and never reached the code that redirects it —
+# only `/api/*`, which has no asset, hit the Worker and redirected correctly.
+assets = { directory = "./dist", binding = "ASSETS", not_found_handling = "single-page-application", run_worker_first = true }
 
 [[d1_databases]]
 binding = "DB"
