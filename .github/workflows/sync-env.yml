@@ -45,7 +45,7 @@ concurrency:
 jobs:
   repositories:
     name: Repository secrets
-    if: ${{ !inputs.worker_only }}
+    if: inputs.worker_only != true
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -101,7 +101,7 @@ jobs:
 
   workers:
     name: Worker secrets
-    if: ${{ !inputs.repo_only }}
+    if: inputs.repo_only != true
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

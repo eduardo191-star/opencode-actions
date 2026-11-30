@@ -72,7 +72,7 @@ jobs:
         run: npm run build
 
       - name: Apply migrations
-        if: ${{ !inputs.skip_migrations }}
+        if: inputs.skip_migrations != true
         working-directory: web
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
