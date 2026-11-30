@@ -31,7 +31,21 @@ export interface CompiledConfig {
  */
 export function compileConfig(
   config: BotConfig,
-  options: { mode: TaskMode; offline?: boolean; workspace?: string } = { mode: "review" },
+  options: {
+    mode: TaskMode
+    offline?: boolean
+    workspace?: string
+    /**
+     * Whether the caller will commit what this pass changes.
+     *
+     * Without it, the permission follows the mode: `commands` can write because
+     * `/bot fix` and `/bot test` are commands. But `answer`, `explain` and
+     * `triage` run under the same mode and do not write anything back — the
+     * agent could edit files and the bot would discard them with the job. This
+     * says so explicitly instead of inferring it from the command's name.
+     */
+    writes?: boolean
+  } = { mode: "review" },
 ): CompiledConfig {
   const warnings: string[] = []
   const oc: Record<string, any> = structuredClone(config.opencode ?? {})
@@ -44,7 +58,7 @@ export function compileConfig(
   if (!model) warnings.push("No model configured; OpenCode will use its default.")
 
   // ------------------------------------------------------- permissions rules
-  const rules = buildPermissionRules(config, options.mode)
+  const rules = buildPermissionRules(config, options.mode, options.writes)
 
   // The ruleset is the V2 shape. User rules come first so their denies win.
   const existingRules: any[] = Array.isArray(oc.permissions) ? oc.permissions : []
@@ -380,7 +394,11 @@ function isMcpShape(value: unknown): boolean {
  * Order matters: OpenCode evaluates the ruleset in order and later rules win for
  * matching resources, so a broad allow is written before a narrow deny.
  */
-export function buildPermissionRules(config: BotConfig, mode: TaskMode): { action: string; resource: string; effect: "allow" | "deny" | "ask" }[] {
+export function buildPermissionRules(
+  config: BotConfig,
+  mode: TaskMode,
+  writes?: boolean,
+): { action: string; resource: string; effect: "allow" | "deny" | "ask" }[] {
   const rules: { action: string; resource: string; effect: "allow" | "deny" | "ask" }[] = []
   const canWrite = config.bot?.write !== false
   const pushPr = permission(config, "push_pr_branch")
@@ -447,7 +465,7 @@ export function buildPermissionRules(config: BotConfig, mode: TaskMode): { actio
   // Editing is gated twice: by whether this task writes at all (a review must
   // never mutate the checkout, which is the guarantee the feature rests on) and
   // by the bot's GitHub permissions.
-  const writesInThisTask = mode === "autofix" || mode === "implement" || mode === "commands"
+  const writesInThisTask = mode === "autofix" || mode === "implement" || (mode === "commands" && writes !== false)
   const mayEdit = canWrite && writesInThisTask && pushPr === "allow"
   allow(mayEdit ? WRITE_TOOLS : [])
 

@@ -26,7 +26,7 @@ import {
   type Finding,
   type ReviewResult,
 } from "./format.js"
-import { assertBranchWrites, assertWorkflowWrites, checkoutPullBranch, commitAll, git, isGeneratedArtifact, push, sanitize, state } from "./git.js"
+import { assertBranchWrites, assertWorkflowWrites, checkoutPullBranch, collectWork, commitAll, git, isGeneratedArtifact, push, sanitize, state } from "./git.js"
 import { helpText, canRun, parseInvocation, type ActorContext } from "./commands.js"
 import { ensureBranch, findPullForBranch, implementIssue, issueFromText, prepareWork, workBranch, type PreparedWork } from "./implement.js"
 import { closeLinkedIssues, commentMerge, mergeWithReason, react, REACTIONS, subjectFor } from "./signals.js"
@@ -715,7 +715,10 @@ export async function handleComment(
   const issue = await github.getIssue(repo, input.issueNumber)
   const writes = WRITING_COMMANDS.has(invocation.command)
   const mode: TaskMode = "commands"
-  const compiled = compileConfig(config, { mode, workspace: ctx.workspace })
+  // A command that only explains must not be able to edit: its output is a
+  // comment, so anything it wrote to the tree would be discarded when the job
+  // ended — after the model had spent the tokens to produce it.
+  const compiled = compileConfig(config, { mode, workspace: ctx.workspace, writes })
   const prompt = commandPrompt({
     config,
     command: invocation.command,
@@ -763,7 +766,10 @@ async function commitCommandWork(
   const { github, repo, config } = ctx
   if (permission(config, "push_pr_branch") !== "allow") return null
 
-  const current = await state(ctx.workspace)
+  // The base is the branch the run started on, so whatever the agent committed
+  // on top of it is collected rather than mistaken for "nothing changed".
+  const start = await git(ctx.workspace, ["rev-parse", "HEAD"])
+  const current = await collectWork(ctx.workspace, start.stdout.trim(), config)
   // Generated artifacts are filtered exactly as a normal commit filters them: a
   // `__pycache__` from running the tests is not a change.
   const touched = current.changedFiles.filter((file) => !isGeneratedArtifact(file))
@@ -1020,7 +1026,10 @@ export async function implementOnBranch(
   })
 
   const result = await runWithPrompt(ctx, "implement", prompt, compiled.content, overrides)
-  const current = await state(ctx.workspace)
+  // If the agent committed for itself, the tree is clean and this would read as
+  // "no change". Collapsing its commits turns them back into the change the bot
+  // commits, which is where the skip marker and the trailer belong.
+  const current = await collectWork(ctx.workspace, pull.head.sha, config)
   if (!current.dirty) {
     ctx.log("the agent produced no file changes")
     if (permission(config, "comment") === "allow") {
@@ -1050,7 +1059,7 @@ async function pushChanges(
     ctx.log("bot.write is false; refusing to push")
     return null
   }
-  const current = await state(ctx.workspace)
+  const current = await collectWork(ctx.workspace, null, config)
   if (!current.dirty) {
     ctx.log("the agent produced no file changes")
     return null

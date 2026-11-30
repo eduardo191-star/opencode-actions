@@ -225,6 +225,48 @@ export function withSkipCi(message: string, allowed = false): string {
   return `${subject} ${SKIP_CI}${message.slice(subject.length)}`
 }
 
+/**
+ * What the run left behind, as commits or as loose files.
+ *
+ * The agent is told not to commit, and the prompt says why, but a model can
+ * still run `git commit` — and then `commitAll` sees a clean tree, returns null,
+ * and the bot concludes nothing happened. The work exists, one commit back, and
+ * is thrown away with the job. So a commit the run made counts as work: the
+ * branch is rewound by its own commits and everything is committed again under
+ * the bot's message, which is where the `[skip ci]` marker and the trailer
+ * belong anyway.
+ *
+ * Returns the range that was collapsed, or null when the tree had no commits of
+ * its own.
+ */
+export async function collapseAgentCommits(cwd: string, base: string, config: BotConfig): Promise<{ collapsed: number; files: string[] } | null> {
+  const log = await git(cwd, ["rev-list", "--count", `${base}..HEAD`])
+  const count = Number(log.stdout.trim() || "0")
+  if (!Number.isFinite(count) || count <= 0) return null
+
+  const changed = await git(cwd, ["diff", "--name-only", `${base}..HEAD`])
+  const files = changed.stdout.split("\n").filter(Boolean).filter((file) => !isGeneratedArtifact(file))
+  if (!files.length) return null
+
+  // `--soft` keeps the tree exactly as it is and only moves the branch back, so
+  // the net effect of those commits is staged as one change.
+  const reset = await git(cwd, ["reset", "--soft", base])
+  if (reset.code !== 0) return null
+  return { collapsed: count, files }
+}
+
+/**
+ * The tree's work, whether the agent left it as files or as commits.
+ *
+ * Callers check `state().dirty` to decide whether anything happened, and that is
+ * false after an agent that committed for itself. This collapses those commits
+ * first, so the answer is about the change, not about how it was left.
+ */
+export async function collectWork(cwd: string, base: string | null, config: BotConfig) {
+  if (base) await collapseAgentCommits(cwd, base, config)
+  return state(cwd)
+}
+
 export async function commitAll(cwd: string, message: string, config: BotConfig) {
   const owner = await state(cwd)
   if (!owner.dirty) return null

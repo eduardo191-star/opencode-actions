@@ -11,7 +11,11 @@ Operating rules:
 - You work inside a checked-out git repository. Read real files; never guess.
 - Every claim about the code must come from a file you actually read in this run.
 - Never invent paths, symbols, line numbers or test names. If something is unknown, say so.
-- Keep commits small and focused. Conventional Commits: \`type(scope): summary\`.
+- Do not run \`git commit\`, \`git push\`, \`git add\` or \`git stash\`. The bot collects the
+  files you changed and commits them itself, with a message it writes. A commit of
+  your own leaves the tree clean, and the bot then finds nothing to push and the
+  work is lost.
+- Keep the change small and focused. Do not modify files unrelated to the task.
 - Do not modify files unrelated to the task.
 - Never print secrets or the contents of token-like environment variables.
 - State assumptions instead of asking questions.
@@ -135,7 +139,7 @@ export function issuePrompt(input: {
 }): string {
   const goal =
     input.mode === "implement"
-      ? "Implement the fix in the repository, add a test, and commit it."
+      ? "Implement the fix in the repository and add a test. Leave the files changed; the bot commits them."
       : input.mode === "answer"
         ? "Answer the reporter using evidence from the codebase."
         : "Triage: classify, decide whether it is reproducible, outline a plan."
@@ -173,7 +177,7 @@ Write JSON to \`$OPENCODE_RESULT_FILE\`:
 \`\`\`json
 ${ISSUE_SCHEMA}
 \`\`\`
-${input.mode === "implement" ? "\nYou must also make the code change and commit it with a Conventional Commit message." : ""}
+${input.mode === "implement" ? "\nYou must also make the code change. Leave it uncommitted in the working tree: the bot commits and pushes it, and write `commit_message` for it to use." : ""}
 `
 }
 
@@ -239,7 +243,7 @@ Write JSON to \`$OPENCODE_RESULT_FILE\`:
 ${AUTOFIX_SCHEMA}
 \`\`\`
 
-Then commit your changes if \`fixable\` is true.
+Then leave your changes in the working tree if \`fixable\` is true: the bot commits and pushes them.
 `
 }
 
@@ -272,7 +276,7 @@ ${input.context}
 ## Goal
 
 Carry out \`${input.command}\` precisely as asked. If it is a question, answer with evidence from
-the code. If it is a code change, make it and commit it.
+the code. If it is a code change, make it and leave the files changed — the bot commits and pushes them.
 
 Keep the final answer short and concrete. Do not restate the request.`
 }

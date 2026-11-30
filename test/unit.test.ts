@@ -1276,3 +1276,46 @@ test("a workflow rejection says where to grant the permission", async () => {
   process.env.GITHUB_REPOSITORY = "a/b"
   await assert.rejects(() => push(dir, "b", DEFAULT_CONFIG), /git push failed|not a git repository/i)
 })
+
+// ------------------------------------------- the agent that commits for itself
+
+// The prompt says not to run `git commit`, but a model can. When it does, the
+// tree is clean — so the bot's own `state().dirty` check reports "no change" and
+// the work is discarded with the job. That is the failure this guards: the agent
+// does the work, the bot throws it away.
+test("a commit the agent made is still work the bot commits", async () => {
+  const { collectWork, commitAll } = await import("../dist/git.js")
+  const { execFileSync } = await import("node:child_process")
+  const { mkdtempSync, writeFileSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+
+  const dir = mkdtempSync(join(tmpdir(), "oc-agent-commit-"))
+  const g = (args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "pipe" }).toString().trim()
+  g(["init", "-q", "."])
+  g(["config", "user.email", "a@b"])
+  g(["config", "user.name", "agent"])
+  writeFileSync(join(dir, "a.txt"), "base\n")
+  g(["add", "-A"])
+  g(["commit", "-qm", "base"])
+  const base = g(["rev-parse", "HEAD"])
+
+  // The agent ignores the instruction and commits twice, leaving nothing loose.
+  writeFileSync(join(dir, "a.txt"), "change\n")
+  g(["add", "-A"])
+  g(["commit", "-qm", "agent: one"])
+  writeFileSync(join(dir, "b.txt"), "new\n")
+  g(["add", "-A"])
+  g(["commit", "-qm", "agent: two"])
+  assert.equal(g(["status", "--porcelain"]), "", "the tree is clean")
+
+  const work = await collectWork(dir, base, DEFAULT_CONFIG)
+  assert.equal(work.dirty, true, "the two commits are the work")
+  assert.deepEqual([...work.changedFiles].sort(), ["a.txt", "b.txt"])
+
+  const commit = await commitAll(dir, "feat: the change", DEFAULT_CONFIG)
+  assert.ok(commit, "the bot commits it")
+  // One commit under the bot's message, carrying both changes, with the marker
+  // that keeps it from starting a new run.
+  assert.deepEqual([...commit.files].sort(), ["a.txt", "b.txt"])
+  assert.match(g(["log", "-1", "--pretty=%s"]), /^feat: the change \[skip ci\]$/)
+})

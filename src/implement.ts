@@ -15,7 +15,7 @@
 
 import { compileConfig } from "./compile.js"
 import { bot as botLayer, feature, permission, type BotConfig } from "./config.js"
-import { assertBranchWrites, assertWorkflowWrites, commitAll, git, push, state, withSkipCi } from "./git.js"
+import { assertBranchWrites, assertWorkflowWrites, collectWork, commitAll, git, push, state, withSkipCi } from "./git.js"
 import type { GitHub, RepoRef } from "./github.js"
 
 export interface WorkBranch {
@@ -150,7 +150,7 @@ export async function implementIssue(ctx: {
   const prompt = implementPrompt(options, branch, base, existing ? existing.number : null)
   const result = await run(prompt)
 
-  const current = await state(ctx.workspace)
+  const current = await collectWork(ctx.workspace, base, config)
   if (!current.dirty) {
     return { unchanged: true, branch, pr: existing ? existing.number : null, text: result.text }
   }
