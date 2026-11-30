@@ -116,6 +116,36 @@ async function targets() {
   return found
 }
 
+/** Seal and upload one secret. Throws with GitHub's answer when it refuses. */
+async function putSecret(repo, token, name, value, publicKey) {
+  const message = Buffer.from(value, "utf8")
+  const sealed = Buffer.alloc(sodium.crypto_box_SEALBYTES + message.length)
+  sodium.crypto_box_seal(sealed, message, Buffer.from(publicKey.key, "base64"))
+
+  const put = await api(`/repos/eduardo191-star/${repo}/actions/secrets/${name}`, token, {
+    method: "PUT",
+    body: JSON.stringify({ encrypted_value: sealed.toString("base64"), key_id: publicKey.key_id }),
+  })
+  if (!put.ok) throw new Error(`${put.status} ${JSON.stringify(put.data).slice(0, 120)}`)
+}
+
+/** One retry, a second later. Enough for the 500 that is a write collision. */
+async function retryOnce(entry, value) {
+  if (entry.kind !== "secret" || value === undefined) return false
+  await new Promise((resolve) => setTimeout(resolve, 1000))
+  try {
+    // The repository and token are captured by the caller's loop; re-deriving them
+    // here would be a second chance to pick the wrong repository.
+    const { repo, token } = retryContext
+    const key = await api(`/repos/eduardo191-star/${repo}/actions/secrets/public-key`, token)
+    if (!key.ok || !key.data?.key) return false
+    await putSecret(repo, token, entry.name, value, key.data)
+    return true
+  } catch {
+    return false
+  }
+}
+
 const entries = repoSettings()
 const values = new Map()
 const missing = []
@@ -135,7 +165,11 @@ let written = 0
 let unchanged = 0
 let failed = 0
 
+const retryContext = { repo: "", token: "" }
+
 for (const { repo, token } of list) {
+  retryContext.repo = repo
+  retryContext.token = token
   const done = []
   const errors = []
 
@@ -177,21 +211,22 @@ for (const { repo, token } of list) {
 
       const publicKey = await api(`/repos/eduardo191-star/${repo}/actions/secrets/public-key`, token)
       if (!publicKey.ok || !publicKey.data?.key) throw new Error("no public key")
-
-      const message = Buffer.from(value, "utf8")
-      const sealed = Buffer.alloc(sodium.crypto_box_SEALBYTES + message.length)
-      sodium.crypto_box_seal(sealed, message, Buffer.from(publicKey.data.key, "base64"))
-
-      const put = await api(`/repos/eduardo191-star/${repo}/actions/secrets/${entry.name}`, token, {
-        method: "PUT",
-        body: JSON.stringify({ encrypted_value: sealed.toString("base64"), key_id: publicKey.data.key_id }),
-      })
-      if (!put.ok) throw new Error(`${put.status} ${JSON.stringify(put.data).slice(0, 120)}`)
+      await putSecret(repo, token, entry.name, value, publicKey.data)
       done.push(entry.name)
       written += 1
     } catch (error) {
-      errors.push(`${entry.name}: ${error.message}`)
-      failed += 1
+      // GitHub answers a bare `500 null` when two writes to the same repository's
+      // secrets land close together — it is transient, not a permissions problem,
+      // and retrying is what makes the difference between one flaky repository per
+      // run and a sync that is actually complete.
+      const retried = await retryOnce(entry, value)
+      if (retried) {
+        done.push(`${entry.name} (retried)`)
+        written += 1
+      } else {
+        errors.push(`${entry.name}: ${error.message}`)
+        failed += 1
+      }
     }
   }
 
