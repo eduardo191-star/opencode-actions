@@ -58,8 +58,24 @@ jobs:
             if (!config.compiled.agents["opencode-issues"]) throw new Error("issues agent missing");
             if (!config.compiled.agents["opencode-implement"]) throw new Error("implement agent missing");
             if (config.compiled.update !== "disable") throw new Error("update not pinned");
-            const edit = config.compiled.permissions.find((r) => r.action === "edit" && r.resource === "*");
-            if (!edit || edit.effect !== "deny") throw new Error("review can edit: " + JSON.stringify(edit));
+            // Evaluated, not asserted by the presence of a rule: the policy is
+            // deny-by-default with allows on top, so the question is what the
+            // evaluation returns for an editing tool, not whether some rule with
+            // that name exists. The old check looked for `edit/*/deny` and broke
+            // when the default changed to catch-all deny.
+            const decide = (action) => {
+              const matching = config.compiled.permissions.filter(
+                (r) => (r.action === "*" || r.action === action) && (r.resource === "*" || r.resource === action),
+              );
+              // Last matching rule wins, which is how the runner evaluates it.
+              return matching.length ? matching[matching.length - 1].effect : "deny";
+            };
+            for (const tool of ["edit", "write", "patch"]) {
+              if (decide(tool) !== "deny") throw new Error(`review can ${tool}: ${decide(tool)}`);
+            }
+            for (const tool of ["read", "grep", "glob"]) {
+              if (decide(tool) !== "allow") throw new Error(`review cannot ${tool}: ${decide(tool)}`);
+            }
             console.log("compiled config ok:", config.compiled.permissions.length, "rules");
           '
 
