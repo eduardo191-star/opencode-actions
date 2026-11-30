@@ -18,7 +18,9 @@
  * because that is what the secrets endpoint expects for a text value.
  */
 
-import { existsSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
+import { homedir } from "node:os"
+import { join } from "node:path"
 
 const MANIFEST = new URL("../dist/env-manifest.js", import.meta.url)
 if (!existsSync(MANIFEST)) {
@@ -28,7 +30,13 @@ if (!existsSync(MANIFEST)) {
 const { workerSecrets, workerNames, readValue } = await import(MANIFEST)
 
 const ACCOUNT = process.env.CLOUDFLARE_ACCOUNT_ID ?? "dd34861303db0dac0f4384724282afbe"
-const TOKEN = process.env.CLOUDFLARE_API_TOKEN
+// The file is the same one the manifest reads for the repository secret, so a
+// laptop and CI are configured the same way and neither needs an export.
+const TOKEN =
+  process.env.CLOUDFLARE_API_TOKEN ??
+  (existsSync(join(homedir(), ".config", "opencode", "cloudflare-token.txt"))
+    ? readFileSync(join(homedir(), ".config", "opencode", "cloudflare-token.txt"), "utf8").trim()
+    : undefined)
 /** `--worker name` limits the run to one; the default is every Worker the manifest names. */
 const requested = process.argv.includes("--worker") ? [process.argv[process.argv.indexOf("--worker") + 1]] : null
 const dryRun = process.argv.includes("--dry-run")
@@ -62,15 +70,13 @@ console.log(`secrets: ${values.size} of ${entries.length} have a value`)
  * not an error to retry: the deploy creates the script, the secrets follow.
  */
 async function put(script, name, text) {
-  const body = new FormData()
-  body.set("name", name)
-  body.set("text", text)
-  body.set("type", "secret_text")
-
+  // JSON, not multipart. The endpoint takes a JSON body for a text secret; a
+  // multipart one is answered with "Could not parse request body", which reads
+  // like a malformed secret rather than the wrong content type.
   const response = await fetch(`https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}/workers/scripts/${script}/secrets`, {
     method: "PUT",
-    headers: { authorization: `Bearer ${TOKEN}` },
-    body,
+    headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" },
+    body: JSON.stringify({ name, text, type: "secret_text" }),
   })
 
   const data = await response.json().catch(() => null)

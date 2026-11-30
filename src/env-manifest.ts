@@ -85,29 +85,17 @@ export const ENV: EnvEntry[] = [
     description: "The app's PEM, used to mint installation tokens for the bot's own commits.",
     source: `file:${join(CONFIG, "app-opencode-actions-bot-new.pem")}`,
   },
-  {
-    // The webhook Worker's own copy of the same two values. A separate entry, not
-    // a shared one, because they travel: the repository secrets are pushed to
-    // every installation, and these are uploaded to the one Worker that receives
-    // GitHub's deliveries.
-    name: "APP_ID",
-    kind: "secret",
-    description: "The app id, as the webhook Worker reads it from its environment.",
-    source: "literal:5976398",
-    workers: ["opencode-actions"],
-  },
+  // `APP_ID`, `APP_SLUG` and `TARGET_REPO` are deliberately absent: they are plain
+  // `[vars]` in the webhook's `wrangler.toml`, which is where a non-secret belongs
+  // — versioned, reviewable, and applied by the deploy. Uploading them here created
+  // a second writer for one binding, and Cloudflare refused it with "Binding name
+  // already in use" while the old value stayed live. That is how the deployed
+  // Worker kept the previous app's slug and stopped recognising its own mentions.
   {
     name: "APP_PRIVATE_KEY",
     kind: "secret",
     description: "The app's PEM, so the webhook Worker can mint installation tokens.",
     source: `file:${join(CONFIG, "app-opencode-actions-bot-new.pem")}`,
-    workers: ["opencode-actions"],
-  },
-  {
-    name: "APP_SLUG",
-    kind: "secret",
-    description: "The app's slug, which is how the webhook Worker recognises its own mentions.",
-    source: "literal:opencode-actions-bot-new",
     workers: ["opencode-actions"],
   },
   {

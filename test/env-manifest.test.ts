@@ -94,7 +94,8 @@ test("deployed Worker has the secrets it reads", () => {
   // request instead of failing at deploy time.
   const expectations: Record<string, string[]> = {
     "opencode-actions-web": ["GITHUB_CLIENT_SECRET", "SESSION_SECRET", "TRACE_SECRET"],
-    "opencode-actions": ["APP_ID", "APP_PRIVATE_KEY", "APP_SLUG", "WEBHOOK_SECRET"],
+    // `APP_ID` and `APP_SLUG` come from `wrangler.toml [vars]`, not from here.
+    "opencode-actions": ["APP_PRIVATE_KEY", "WEBHOOK_SECRET"],
   }
 
   for (const [worker, required] of Object.entries(expectations)) {
