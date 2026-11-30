@@ -1366,6 +1366,32 @@ test("the concurrency group is per thread, not per repository", async () => {
   const text = typeof first === "string" ? first : String((first as any).content ?? "")
 
   const line = text.split("\n").find((l) => /^\s*group:/.test(l)) ?? ""
+
+  // Evaluated the way GitHub evaluates it, against the wrapper the worker sends,
+  // so this asserts behaviour rather than the string.
+  const expression = line.replace(/^\s*group:\s*/, "")
+  const renders = (clientPayload: Record<string, unknown>, eventName: string) => {
+    const scope: Record<string, any> = {
+      github: { event: { event_name: eventName, client_payload: clientPayload }, run_id: 7 },
+      event: eventName,
+    }
+    return expression.replace(/\$\{\{\s*([^}]+?)\s*\}\}/g, (_m, expr: string) => {
+      for (const alternative of expr.split("||").map((part) => part.trim())) {
+        let value: any = scope
+        for (const key of alternative.split(".")) value = value == null ? undefined : value[key]
+        if (value !== undefined && value !== null && value !== "") return String(value)
+      }
+      return "fallback"
+    })
+  }
+
+  const issueOne = renders({ event: "issues", payload: { issue: { number: 1 }, repository: { full_name: "o/r" } } }, "repository_dispatch")
+  const issueTwo = renders({ event: "issues", payload: { issue: { number: 2 }, repository: { full_name: "o/r" } } }, "repository_dispatch")
+  const pullOne = renders({ event: "pull_request", payload: { pull_request: { number: 1 }, repository: { full_name: "o/r" } } }, "repository_dispatch")
+
+  assert.notEqual(issueOne, issueTwo, "two threads must not share a group")
+  assert.notEqual(issueOne, pullOne, "an issue and a pull request are different work")
+  assert.equal(issueOne, renders({ event: "issues", payload: { issue: { number: 1 }, repository: { full_name: "o/r" } } }, "repository_dispatch"), "the same thread must group")
   assert.match(line, /concurrency|group:/)
   // The wrapper's shape: the issue number lives under `payload`, not beside it.
   assert.match(line, /client_payload\.payload\.issue\.number/)
