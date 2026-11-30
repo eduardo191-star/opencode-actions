@@ -266,7 +266,7 @@ Flags:
   --config-repo <repo>   Configuration repository, "owner/repo"
   --config-ref <ref>     Configuration repository ref (default: main)
   --workspace <dir>      Checkout directory (default: $GITHUB_WORKSPACE)
-  --mode <mode>          config | capabilities | run
+  --mode <mode>          config | capabilities | commands | review | issues | autofix | run
   --dry-run              Print the compiled config and exit
 
 Environment:
