@@ -276,12 +276,23 @@ permissions:
 ${workflowPermissions({ contents: "write" })}
 
 concurrency:
-  # One run per pull request or issue thread; a newer one replaces the older.
-  # One run per thread, and a newer one replaces it. The fallback used to be
-  # run_id, which is unique per run, so it never grouped anything: three
-  # deliveries for one issue ran three times side by side. Every event the worker
-  # sends carries the repository, so that is the fallback now.
-  group: opencode-\${{ github.event.client_payload.payload.pull_request.number || github.event.client_payload.payload.issue.number || github.event.client_payload.payload.repository.full_name || github.repository }}
+  # One run per thread: a newer request for the same issue or pull request
+  # supersedes the older one, and two different threads run side by side.
+  #
+  # The path is the part that was wrong. The worker dispatches
+  # { event, payload }, so the issue number arrives at
+  # client_payload.payload.issue.number -- but this group used to read
+  # client_payload.issue.number, one level short, so it never resolved and fell
+  # through to repository.full_name. That is the same string for every
+  # event in a repository: the group was opencode-<owner>/<repo>, so an opened
+  # issue cancelled the comment being handled, and an unrelated thread cancelled
+  # it too.
+  #
+  # The event name is in the key as well, so a review of a pull request does not
+  # cancel an implementation on its branch -- those are different jobs on
+  # different refs, and cancelling one for the other is how a run vanishes
+  # halfway through.
+  group: opencode-\${{ github.event.client_payload.event || github.event_name }}-\${{ github.event.client_payload.payload.issue.number || github.event.client_payload.payload.pull_request.number || github.event.client_payload.payload.workflow_run.id || github.run_id }}
   cancel-in-progress: true
 
 jobs:

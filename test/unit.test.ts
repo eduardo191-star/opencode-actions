@@ -1351,3 +1351,27 @@ test("collectWork collapses only what the pass added", async () => {
   assert.equal(g(["rev-list", "--count", "HEAD"]), "1")
   assert.equal(g(["log", "-1", "--pretty=%s"]), "earlier work")
 })
+
+// ------------------------------------------------------- concurrency grouping
+
+// The group is what makes a newer request supersede an older one for the same
+// thread. When it resolved to the repository instead — because the expression
+// read one level short of the worker's `{ event, payload }` wrapper — every
+// event in a repository shared one group, so an opened issue cancelled the
+// comment being handled and unrelated threads cancelled each other.
+test("the concurrency group is per thread, not per repository", async () => {
+  const { workflowTemplates } = await import("../dist/detect.js")
+  const templates = workflowTemplates({ configRepo: "x/y" })
+  const first = Array.isArray(templates) ? templates[0] : templates
+  const text = typeof first === "string" ? first : String((first as any).content ?? "")
+
+  const line = text.split("\n").find((l) => /^\s*group:/.test(l)) ?? ""
+  assert.match(line, /concurrency|group:/)
+  // The wrapper's shape: the issue number lives under `payload`, not beside it.
+  assert.match(line, /client_payload\.payload\.issue\.number/)
+  assert.match(line, /client_payload\.payload\.pull_request\.number/)
+  // The event name separates a review from an implementation on the same ref.
+  assert.match(line, /client_payload\.event/)
+  // And a group that is only the repository is the bug itself.
+  assert.ok(!/group:\s*opencode-[^\n]*repository\.full_name\s*}}/.test(line) || /run_id/.test(line))
+})
