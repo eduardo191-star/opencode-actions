@@ -322,7 +322,7 @@ export async function findPullForBranch(github: GitHub, repo: RepoRef, branch: s
  * The branch may exist from a previous run, in which case it is fetched rather
  * than recreated: recreating at the base would discard the earlier work.
  */
-async function ensureBranch(
+export async function ensureBranch(
   github: GitHub,
   repo: RepoRef,
   branch: string,
@@ -334,12 +334,29 @@ async function ensureBranch(
   if (exists) {
     // A previous pass left work here. Rebasing onto it keeps that work; resetting
     // to the base would throw it away and make the second run a regression.
-    await git(workspace, ["fetch", "origin", branch, "--depth", "1"]).catch(() => null)
-    await git(workspace, ["rebase", "FETCH_HEAD"]).catch(async () => {
-      await git(workspace, ["rebase", "--abort"]).catch(() => null)
-      await git(workspace, ["reset", "--soft", "FETCH_HEAD"]).catch(() => null)
-      await commitAll(workspace, `chore: reapply on ${branch}`, config)
-    })
+    //
+    // Fetched without `--depth`: a shallow fetch of the branch has no history in
+    // common with the local commits, and `rebase` then cannot find a merge base
+    // and refuses. The branch is small — it is one issue's work.
+    const fetched = await git(workspace, ["fetch", "origin", branch])
+    if (fetched.code === 0) {
+      // The commit just made is the change; the branch is the ground it lands on.
+      // A conflict is between two people's edits to the same lines, and in that
+      // case this change is the newer intent, so it wins the hunk: `-X theirs`
+      // during a rebase means "the commit being replayed", which is ours.
+      let rebased = await git(workspace, ["rebase", "FETCH_HEAD"])
+      if (rebased.code !== 0) {
+        await git(workspace, ["rebase", "--abort"]).catch(() => null)
+        rebased = await git(workspace, ["rebase", "-X", "theirs", "FETCH_HEAD"])
+      }
+      if (rebased.code !== 0) {
+        // Leave the branch alone rather than force a tree over it. The push below
+        // then fails with "non-fast-forward", which is true and recoverable;
+        // pretending to succeed would have deleted the other work.
+        await git(workspace, ["rebase", "--abort"]).catch(() => null)
+        console.error(`could not rebase onto ${branch}: ${rebased.stderr.trim().split("\n").slice(-3).join(" ")}`)
+      }
+    }
     await git(workspace, ["checkout", "-B", branch]).catch(() => null)
   } else {
     // A base that cannot be read is reported at the push, where the message is

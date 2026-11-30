@@ -1171,3 +1171,43 @@ test("every published bin starts with a node shebang", () => {
     assert.equal(first, "#!/usr/bin/env node", `${name} (${target}) has no shebang`)
   }
 })
+
+// ------------------------------------------------- review cannot change anything
+
+// The guarantee behind `pull_request_review` is that a review observes and never
+// mutates. The rules are last-match-wins with a leading `deny *`, so a tool that
+// nobody names stays denied — but an MCP tool that *is* named and writes slips
+// through. `memory_create_entities` did: the review could record observations on
+// the machine, which is a side effect even though it never touched the checkout.
+test("a review may use no tool that changes state, MCP included", async () => {
+  const { WRITE_TOOLS, MCP_TOOLS } = await import("../dist/tools.js")
+  const { compileConfig } = await import("../dist/compile.js")
+
+  const rules = compileConfig(DEFAULT_CONFIG, { mode: "review" }).content.permissions
+  // OpenCode's matcher: last rule whose action *and* resource globs both match.
+  const glob = (pattern: string, value: string) =>
+    new RegExp(`^${pattern.split("*").map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`).test(value)
+  const effect = (action: string) => rules.findLast((r) => glob(r.action, action) && glob(r.resource, "*"))?.effect ?? "ask"
+
+  for (const tool of WRITE_TOOLS) {
+    assert.equal(effect(tool), "deny", `review can call ${tool}`)
+  }
+
+  // And the read side is still open, or the review could not read the code.
+  assert.equal(effect("read"), "allow")
+  assert.equal(effect("shell"), "allow")
+})
+
+// Anything that writes, by name, must be in WRITE_TOOLS. Discovering a missing
+// one by auditing the output means the next MCP server has the same hole.
+test("every MCP tool whose name says it writes is gated", async () => {
+  const { WRITE_TOOLS, MCP_TOOLS } = await import("../dist/tools.js")
+  const gated = new Set<string>(WRITE_TOOLS)
+
+  const changesState = /(^|_)(create|write|edit|delete|remove|add|append|move|copy|update|insert|set|patch)(_|$)/i
+  const missed = Object.values(MCP_TOOLS)
+    .flat()
+    .filter((tool) => changesState.test(tool) && !gated.has(tool))
+
+  assert.deepEqual(missed, [], `these MCP writers are not in WRITE_TOOLS: ${missed.join(", ")}`)
+})

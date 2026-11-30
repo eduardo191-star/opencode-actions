@@ -28,7 +28,7 @@ import {
 } from "./format.js"
 import { assertBranchWrites, assertWorkflowWrites, checkoutPullBranch, commitAll, git, isGeneratedArtifact, push, sanitize, state } from "./git.js"
 import { helpText, canRun, parseInvocation, type ActorContext } from "./commands.js"
-import { findPullForBranch, implementIssue, issueFromText, prepareWork, workBranch, type PreparedWork } from "./implement.js"
+import { ensureBranch, findPullForBranch, implementIssue, issueFromText, prepareWork, workBranch, type PreparedWork } from "./implement.js"
 import { closeLinkedIssues, commentMerge, mergeWithReason, react, REACTIONS, subjectFor } from "./signals.js"
 import { reviewThreadPrompt, replyToReviewThread, threadContext, wantsFix } from "./review-thread.js"
 import { parseOverrides, resolveModel, type RequestOverrides } from "./overrides.js"
@@ -794,11 +794,16 @@ async function commitCommandWork(
   }).catch(() => null)
   if (!prepared || "rejected" in prepared) return null
 
-  await git(ctx.workspace, ["checkout", "-B", prepared.branch]).catch(() => null)
   assertWorkflowWrites(config, current.changedFiles)
   const commit = await commitAll(ctx.workspace, message, config)
   if (!commit) return null
-  await push(ctx.workspace, prepared.branch, config)
+
+  // Not `checkout -B <branch>`: the branch already exists remotely, seeded by
+  // `prepareWork` with an empty commit so the draft pull request could be opened.
+  // Starting the local branch at the current HEAD and pushing would be a
+  // non-fast-forward against that seed and the whole command would be lost.
+  // `ensureBranch` rebases this commit onto the branch as it actually is.
+  await ensureBranch(ctx.github, ctx.repo, prepared.branch, prepared.base, ctx.workspace, config)
   return { commit: commit.sha.slice(0, 7), branch: prepared.branch, pr: prepared.pr?.number }
 }
 

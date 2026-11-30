@@ -113,6 +113,19 @@ export const MCP_TOOLS: Record<string, readonly string[]> = {
 }
 
 /** The tools that change the working tree, whichever surface they came from. */
+/**
+ * Every tool that changes something the run is not allowed to change in a
+ * read-only task.
+ *
+ * `memory_*` belongs here even though it writes a graph outside the checkout:
+ * a review that records observations has left a side effect on the machine, and
+ * "the review never wrote anything" is only true when it covers this too. The
+ * filesystem server's writers are here for the obvious reason.
+ *
+ * The list is exhaustive by intent: `test/unit.test.ts` fails if a tool that
+ * changes state is missing, so adding a server cannot silently widen what a
+ * review can do.
+ */
 export const WRITE_TOOLS = [
   "write",
   "edit",
@@ -123,6 +136,12 @@ export const WRITE_TOOLS = [
   "filesystem_create_directory",
   "filesystem_move_file",
   "filesystem_copy_file",
+  "memory_create_entities",
+  "memory_create_relations",
+  "memory_add_observations",
+  "memory_delete_entities",
+  "memory_delete_observations",
+  "memory_delete_relations",
 ] as const
 
 /** Every tool name, so a test can assert none was forgotten. */
