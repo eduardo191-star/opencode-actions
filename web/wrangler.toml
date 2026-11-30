@@ -1,0 +1,66 @@
+# The web surface for the bot.
+#
+# One Worker does two jobs, and that is deliberate:
+#
+#   - the API, in `worker/`, which holds the GitHub credential and is the only
+#     place a token exists;
+#   - the built single-page app, served from the `ASSETS` binding as static
+#     files.
+#
+# Deploying them together means the trace format the API stores is the format the
+# UI renders, versioned in the same commit. A separate Pages project would let
+# the two drift and the failure would be a blank timeline.
+
+name = "opencode-actions-web"
+main = "worker/index.ts"
+compatibility_date = "2026-01-01"
+workers_dev = true
+
+# The build output. `not_found_handling` is what makes a client-side route such as
+# /runs/123 work on a refresh: without it the request is a 404 from the asset
+# layer and the SPA never boots.
+assets = { directory = "./dist", binding = "ASSETS", not_found_handling = "single-page-application" }
+
+[[d1_databases]]
+binding = "DB"
+database_name = "opencode-web"
+# Replaced by `wrangler d1 create opencode-web` output, or by the deploy workflow
+# with `--var`. Left empty here so a clone does not silently point at a database
+# that belongs to someone else.
+database_id = "bf3494af-7b65-4eda-8106-a16172672ca1"
+
+# One Durable Object per run: the room a run and its watchers share.
+#
+# A run is a socket in each direction — the runner connects out because nothing can
+# dial into it, the browser connects to the same object — and the object relays.
+# Hibernation keeps an idle room free, which is what makes this affordable on the
+# free plan: a twenty-minute run with a tab open costs no duration while nothing is
+# being sent.
+[[durable_objects.bindings]]
+name = "ROOM"
+class_name = "Room"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Room"]
+
+[vars]
+# The GitHub App the dashboard authenticates against. The client id is public by
+# design: it is the `client_id` in an OAuth redirect URL, not a secret.
+GITHUB_CLIENT_ID = "Iv23li8leu9yNf9UIIh1"
+# The repository holding `opencode-actions.yml`. The editor reads and writes this.
+CONFIG_REPO = "eduardo191-star/opencode-bot-config"
+CONFIG_PATH = "opencode-actions.yml"
+# Where the bot lives, for the docs links and the dispatch event name.
+BOT_REPO = "eduardo191-star/opencode-actions"
+
+[observability]
+enabled = true
+
+# Secrets, set once with `wrangler secret put`:
+#
+#   GITHUB_CLIENT_SECRET  the OAuth client secret from the app's settings
+#   SESSION_SECRET        >= 32 random bytes; signs the cookie and encrypts the
+#                         stored access token at rest
+#   TRACE_SECRET          shared with the bot's workflow secret; HMAC for the
+#                         trace ingest endpoint

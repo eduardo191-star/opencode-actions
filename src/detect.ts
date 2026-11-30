@@ -241,7 +241,11 @@ export function workflowTemplates(options: {
 
   const common = `          config-repo: ${options.configRepo}
           config-ref: ${configRef}
-          plugins: '${plugins}'`
+          plugins: '${plugins}'
+          # Empty unless the repository configured a dashboard, so a deployment
+          # without one runs exactly as it did before.
+          dashboard-url: \${{ vars.OPENCODE_DASHBOARD_URL || '' }}
+          dashboard-secret: \${{ secrets.OPENCODE_DASHBOARD_SECRET || '' }}`
 
   // Two ways in, one job.
   //

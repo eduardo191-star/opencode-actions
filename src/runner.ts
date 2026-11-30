@@ -4,6 +4,7 @@ import { existsSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { unattendedEnv, workRoot } from "./paths.js"
+import type { TraceEvent } from "./protocol.js"
 
 export interface RunOptions {
   /** Prompt sent to the agent. */
@@ -34,6 +35,8 @@ export interface RunOptions {
   extraArgs?: string[]
   /** Ask for reasoning blocks in the stream. On by default; the log shows them. */
   thinking?: boolean
+  /** Called with each event as it is parsed, before it is formatted. */
+  observe?: (event: Record<string, unknown>) => void
 }
 
 export interface RunResult {
@@ -125,7 +128,19 @@ export interface Renderer {
  * without editing the text, and `::notice::`/`::warning::` surface a line in the
  * run summary. Nothing here depends on colour, which Actions ignores.
  */
-export function createRenderer(mode: RenderMode = "github", out: NodeJS.WritableStream = process.stdout): Renderer {
+export function createRenderer(
+  mode: RenderMode = "github",
+  out: NodeJS.WritableStream = process.stdout,
+  /**
+   * Called with every event as it is parsed, before it is formatted.
+   *
+   * This is how the dashboard gets structured data: the alternative is parsing
+   * the rendered log back into events, which breaks the moment a message changes
+   * wording. The renderer keeps its job (make it readable) and this keeps its own
+   * (make it queryable).
+   */
+  observe?: (event: Record<string, unknown>) => void,
+): Renderer {
   const write = (line: string) => {
     if (mode === "none") return
     out.write(line + "\n")
@@ -145,7 +160,14 @@ export function createRenderer(mode: RenderMode = "github", out: NodeJS.Writable
   }
 
   return {
-    onEvent() {},
+    onEvent(event) {
+      if (!observe) return
+      try {
+        observe(event)
+      } catch {
+        // Observability must never be able to fail a run.
+      }
+    },
     banner(lines) {
       for (const line of lines) write(c(ANSI.cyan, line))
     },
@@ -240,8 +262,12 @@ export function describeTool(name: string, input: Record<string, unknown>): { ic
   // MCP tools arrive as `<server>_<tool>`, which is also how the permission
   // ruleset names them. Printing the raw JSON of their arguments made the log
   // unreadable the moment an MCP server was actually used.
+  // A named server, not just the shape: `something_new` matches the pattern and
+  // is not an MCP tool, and rendering it as `something:new` is a confident lie in
+  // the log someone reads to find out what broke.
   const mcp = name.match(/^([a-z]+)_([a-z_]+)$/i)
-  if (mcp) {
+  const knownServer = mcp ? (mcp[1] ?? "").toLowerCase() : ""
+  if (mcp && ["github", "filesystem", "thinking", "memory"].includes(knownServer)) {
     const server = mcp[1] ?? ""
     const tool = mcp[2] ?? ""
     const icon = server === "github" ? "⌥" : server === "filesystem" ? "≡" : server === "thinking" ? "💭" : server === "memory" ? "◇" : "⚙"

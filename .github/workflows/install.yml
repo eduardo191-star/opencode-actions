@@ -85,7 +85,10 @@ jobs:
         env:
           OPENCODE_APP_ID: ${{ secrets.OPENCODE_APP_ID }}
           OPENCODE_APP_PRIVATE_KEY: ${{ secrets.OPENCODE_APP_PRIVATE_KEY }}
-          GITHUB_TOKEN: ${{ secrets.OPENCODE_INSTALL_TOKEN || secrets.GITHUB_TOKEN }}
+          # A personal fallback for a deployment without app credentials. The
+          # installer prefers the app whenever OPENCODE_APP_ID and the PEM are
+          # present, which they are below.
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           # The installer writes the per-repository secrets, so a missing
@@ -131,7 +134,10 @@ jobs:
           OPENCODE_APP_ID: ${{ secrets.OPENCODE_APP_ID }}
           OPENCODE_APP_PRIVATE_KEY: ${{ secrets.OPENCODE_APP_PRIVATE_KEY }}
           # Fallback when the app is not configured yet.
-          GITHUB_TOKEN: ${{ secrets.OPENCODE_INSTALL_TOKEN || secrets.GITHUB_TOKEN }}
+          # A personal fallback for a deployment without app credentials. The
+          # installer prefers the app whenever OPENCODE_APP_ID and the PEM are
+          # present, which they are below.
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           FREEPI_JWT: ${{ secrets.FREEPI_JWT }}
           INPUT_OWNER: ${{ inputs.owner }}
           # The worker names the repository that changed, so a new repository is

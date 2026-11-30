@@ -1,0 +1,137 @@
+name: Sync environment
+
+# Keeps every repository and every deployed Worker on the same values.
+#
+# The list is `src/env-manifest.ts`. Changing it here — adding a secret, renaming
+# one, pointing the dashboard at a new hostname — and merging is the whole action:
+# this workflow pushes the result everywhere. A repository that missed an update
+# is the failure mode this exists to remove, and the only way to remove it is for
+# the values to have one source and one writer.
+#
+# Secrets are never printed. The scripts report `set`, `unchanged` or `missing`,
+# and read values from files written by `gh secret set`'s stdin, so a value cannot
+# appear in this log even if a step fails.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/env-manifest.ts"
+      - "scripts/sync-env.mjs"
+      - "scripts/sync-worker-env.mjs"
+      - ".github/workflows/sync-env.yml"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Report what would change without writing anything."
+        type: boolean
+        default: false
+      worker_only:
+        description: "Only the Cloudflare Workers, skipping repositories."
+        type: boolean
+        default: false
+      repo_only:
+        description: "Only the repositories, skipping Workers."
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-env
+  cancel-in-progress: false
+
+jobs:
+  repositories:
+    name: Repository secrets
+    if: ${{ !inputs.worker_only }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci --no-audit --no-fund
+
+      # The manifest is code, so it is compiled before it is applied: a typo in a
+      # name would otherwise be pushed as a secret nobody reads.
+      - run: npm run build
+
+      - name: Sync
+        env:
+          # The app, and only the app: its installation tokens write secrets and
+          # variables in the repositories it covers, which is the same mechanism
+          # the installer uses. The job's own GITHUB_TOKEN is scoped to this
+          # repository only, so it cannot reach the others.
+          #
+          # Values are materialised into files because the manifest reads files.
+          # They live under $RUNNER_TEMP, which is wiped with the job.
+          OPENCODE_APP_ID: ${{ vars.OPENCODE_APP_ID || '5976398' }}
+          OPENCODE_APP_PRIVATE_KEY: ${{ secrets.OPENCODE_APP_PRIVATE_KEY }}
+          OPENCODE_WEBHOOK_SECRET: ${{ secrets.OPENCODE_WEBHOOK_SECRET }}
+          OPENCODE_DASHBOARD_SECRET: ${{ secrets.OPENCODE_DASHBOARD_SECRET }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          FREEPI_JWT: ${{ secrets.FREEPI_JWT }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/oc-env"
+          mkdir -p "$dir"
+
+          # The manifest looks for these under ~/.config/opencode. Pointing HOME at
+          # a temporary directory makes the same script work here and on a laptop
+          # without a second code path.
+          export HOME="$RUNNER_TEMP/home"
+          mkdir -p "$HOME/.config/opencode"
+          chmod 700 "$HOME/.config/opencode"
+
+          printf '%s\n' "$OPENCODE_APP_PRIVATE_KEY" > "$HOME/.config/opencode/app-opencode-actions-bot-new.pem"
+          printf '%s\n' "$OPENCODE_WEBHOOK_SECRET"   > "$HOME/.config/opencode/webhook-secret.txt"
+          printf '%s\n' "$CLOUDFLARE_API_TOKEN"      > "$HOME/.config/opencode/cloudflare-token.txt"
+          printf '%s\n' "$OPENCODE_DASHBOARD_SECRET" > "$HOME/.config/opencode/dashboard-trace-secret.txt"
+          chmod 600 "$HOME"/.config/opencode/*
+
+          # `sodium-native` needs its prebuilt binary, which a fresh `npm ci`
+          # already unpacked: sealing a secret without libsodium is impossible and
+          # the script says so rather than uploading plaintext.
+          node scripts/sync-env.mjs ${{ inputs.dry_run && '--dry-run' || '' }}
+
+  workers:
+    name: Worker secrets
+    if: ${{ !inputs.repo_only }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci --no-audit --no-fund
+
+      - run: npm run build
+
+      - name: Sync
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          OPENCODE_APP_PRIVATE_KEY: ${{ secrets.OPENCODE_APP_PRIVATE_KEY }}
+          OPENCODE_WEBHOOK_SECRET: ${{ secrets.OPENCODE_WEBHOOK_SECRET }}
+          OPENCODE_DASHBOARD_SECRET: ${{ secrets.OPENCODE_DASHBOARD_SECRET }}
+          GITHUB_CLIENT_SECRET: ${{ secrets.GITHUB_CLIENT_SECRET }}
+        run: |
+          set -euo pipefail
+          export HOME="$RUNNER_TEMP/home"
+          mkdir -p "$HOME/.config/opencode"
+          chmod 700 "$HOME/.config/opencode"
+
+          printf '%s\n' "$OPENCODE_APP_PRIVATE_KEY"   > "$HOME/.config/opencode/app-opencode-actions-bot-new.pem"
+          printf '%s\n' "$OPENCODE_WEBHOOK_SECRET"    > "$HOME/.config/opencode/webhook-secret.txt"
+          printf '%s\n' "$OPENCODE_DASHBOARD_SECRET"  > "$HOME/.config/opencode/dashboard-trace-secret.txt"
+          printf '%s\n' "$GITHUB_CLIENT_SECRET"       > "$HOME/.config/opencode/github-client-secret.txt"
+          chmod 600 "$HOME/.config/opencode"/*
+
+          node scripts/sync-worker-env.mjs ${{ inputs.dry_run && '--dry-run' || '' }}

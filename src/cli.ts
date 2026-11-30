@@ -194,6 +194,11 @@ async function readPayload(path?: string): Promise<{ payload: any; intent?: { in
   // it read the event and said what it wants, so the run uses that instead of
   // deriving it again from the payload.
   if (data && typeof data === "object" && "payload" in data && "event" in data) {
+    // The dashboard names the room in the same object. Read here, because this is
+    // the one place that sees the whole forwarded shape.
+    const inner = data.payload as Record<string, unknown> | null
+    if (inner && typeof inner.traceKey === "string") process.env.OPENCODE_TRACE_KEY = inner.traceKey
+    if (inner && typeof inner.runId === "number") process.env.OPENCODE_RUN_ID = String(inner.runId)
     return { payload: data.payload, intent: data.intent ?? undefined }
   }
   return { payload: data }

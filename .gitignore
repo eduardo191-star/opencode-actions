@@ -5,3 +5,7 @@ dist/
 .app-credentials.json
 webhook/node_modules/
 webhook/.wrangler/
+# The dashboard's compiled output and Local preview state.
+web/dist/
+web/node_modules/
+web/.wrangler/

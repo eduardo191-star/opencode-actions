@@ -1,0 +1,90 @@
+@import "tailwindcss";
+
+/*
+ * A dark surface, because this is a page people open beside a terminal and the
+ * trace is mostly monospace text on a dark ground.
+ *
+ * The palette is a handful of tokens rather than Tailwind's greys: a run's state
+ * colour has to mean the same thing everywhere, and `slate-600` in one place and
+ * `gray-600` in another is how a "failed" badge ends up looking like a "queued"
+ * one.
+ */
+@theme {
+  --color-surface: oklch(0.16 0.01 264);
+  --color-surface-raised: oklch(0.203 0.012 264);
+  --color-surface-sunken: oklch(0.13 0.01 264);
+  --color-line: oklch(0.28 0.012 264);
+
+  --color-ink: oklch(0.93 0.008 264);
+  --color-ink-dim: oklch(0.72 0.012 264);
+  --color-ink-faint: oklch(0.55 0.012 264);
+
+  --color-accent: oklch(0.68 0.16 268);
+  --color-accent-soft: oklch(0.68 0.16 268 / 0.14);
+
+  --color-ok: oklch(0.75 0.15 155);
+  --color-warn: oklch(0.8 0.14 85);
+  --color-bad: oklch(0.68 0.19 22);
+  --color-live: oklch(0.75 0.15 220);
+
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--color-surface);
+  color: var(--color-ink);
+  font-family:
+    ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Scrollbars that do not fight the surface. */
+* {
+  scrollbar-color: var(--color-line) transparent;
+  scrollbar-width: thin;
+}
+
+/*
+ * A reasoning block is italic and dimmed, the same way the terminal renderer
+ * writes it. It is context, not content, and it must not compete with the answer.
+ */
+.reasoning {
+  color: var(--color-ink-faint);
+  font-style: italic;
+  white-space: pre-wrap;
+}
+
+/* Tool output keeps its whitespace and wraps rather than scrolling sideways. */
+.tool-output {
+  white-space: pre-wrap;
+  word-break: break-word;
+  tab-size: 2;
+}
+
+@keyframes pulse-live {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.live-dot {
+  animation: pulse-live 1.6s ease-in-out infinite;
+}
+
+/* Respect a person who asked for less motion. */
+@media (prefers-reduced-motion: reduce) {
+  .live-dot {
+    animation: none;
+  }
+}

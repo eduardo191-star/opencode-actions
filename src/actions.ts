@@ -1,5 +1,8 @@
 import { readFile, writeFile, rm } from "node:fs/promises"
 import { workRoot } from "./paths.js"
+import { createTraceSink, nullSink } from "./trace.js"
+import { nullLink, openLiveLink } from "./live.js"
+import { traceAdapter } from "./trace-events.js"
 import { join } from "node:path"
 import type { BotConfig } from "./config.js"
 import { bot, feature, permission } from "./config.js"
@@ -977,7 +980,28 @@ async function runWithPrompt(
   // the branch and re-commit them under the bot's name.
   const startSha = await git(ctx.workspace, ["rev-parse", "HEAD"]).then((r) => r.stdout.trim()).catch(() => "")
 
+  // Two destinations, and neither is allowed to fail the run:
+  //
+  //   - the live room, which a browser is watching: immediate, best effort;
+  //   - the batch sink, which is what survives and what the trace page reads.
+  //
+  // Both are no-ops when the dashboard is not configured, so a self-hosted bot
+  // behaves exactly as it did before this existed.
+  const traceKey = process.env.OPENCODE_TRACE_KEY ?? ""
+  const dashboard = process.env.OPENCODE_DASHBOARD_URL ?? ""
+  const secret = process.env.OPENCODE_TRACE_SECRET ?? ""
+  const live = dashboard && secret && traceKey ? openLiveLink({ url: dashboard, secret, traceKey }) : nullLink()
+  let seq = 0
+  const sink = dashboard && secret && traceKey ? createTraceSink({ url: dashboard, secret, repository: `${ctx.repo.owner}/${ctx.repo.repo}`, traceKey }) : nullSink()
+
+  const emit = traceAdapter((event) => {
+    live.send(seq, event)
+    sink.write(event)
+    seq += 1
+  })
+
   ctx.log(`opencode run (${mode})${model ? ` with ${model}` : ""}`)
+  if (live.connected()) ctx.log(`live: ${dashboard}`)
   let result = await runOpencode({
     message: `${prompt}\n\nThe result file is: ${resultPath}`,
     cwd: ctx.workspace,
@@ -990,6 +1014,23 @@ async function runWithPrompt(
     auto: true,
     env,
     live: feature(ctx.config, "live_log"),
+    observe: emit,
+  })
+
+  // The last frames, in this order: the outcome, then the sockets closed. A
+  // viewer that is told the status and then dropped shows a finished run rather
+  // than a broken connection.
+  const outcome = result.ok ? "succeeded" : result.error?.includes("cancel") ? "cancelled" : "failed"
+  // The answer goes with the status: the page can show what the run concluded
+  // without waiting for the last batch to be stored, and a run whose process is
+  // killed right after this has still said what it found.
+  live.finish(outcome, result.ok ? undefined : result.error, result.answer, result.durationMs)
+  live.close()
+  await sink.close({
+    status: outcome,
+    ...(result.ok ? {} : { error: result.error ?? "the run failed" }),
+    ...(result.answer ? { answer: result.answer } : {}),
+    ...(result.durationMs ? { durationMs: result.durationMs } : {}),
   })
 
   const attached = await attachResult(result, resultPath)

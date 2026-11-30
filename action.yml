@@ -86,6 +86,14 @@ inputs:
     description: "Stream the agent transcript into the Actions log (true/false)."
     required: false
     default: "true"
+  dashboard-url:
+    description: "Base URL of the dashboard that records runs. Omit to run without one."
+    required: false
+    default: ""
+  dashboard-secret:
+    description: "Shared secret for the dashboard's trace and live endpoints. Required with dashboard-url."
+    required: false
+    default: ""
   summary:
     description: "Write a job summary with model, cost and token usage (true/false)."
     required: false
@@ -297,6 +305,10 @@ runs:
         INPUT_DRY_RUN: ${{ inputs.dry-run }}
         INPUT_PAYLOAD: ${{ inputs.payload }}
         OPENCODE_LOG_STYLE: github
+        # Both empty by default: a repository that has not set these runs exactly
+        # as it did before the dashboard existed.
+        OPENCODE_DASHBOARD_URL: ${{ inputs.dashboard-url }}
+        OPENCODE_TRACE_SECRET: ${{ inputs.dashboard-secret }}
         # The configuration uses the V2 permissions ruleset; there is no V1 path.
         OPENCODE_CONFIG_PROTOCOL: v2
       run: |

@@ -1,0 +1,128 @@
+name: Dashboard
+
+# The dashboard is deployed the same way the bot is: built here, never locally.
+#
+# Two jobs, in order, because the build output and the Worker have to be the same
+# commit — the trace format the API stores is the one the page renders, and a
+# mismatch is a timeline that silently stops at the first unknown event.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "web/**"
+      - "src/protocol.ts"
+      - "src/trace.ts"
+      - "src/trace-events.ts"
+      - "src/live.ts"
+      - ".github/workflows/dashboard.yml"
+  workflow_dispatch:
+    inputs:
+      skip_migrations:
+        description: "Deploy without applying D1 migrations first."
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dashboard
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Build and deploy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          # 24, not 22: vitest 5 declares `^22.12 || ^24 || >=26`, and the
+          # LTS line runners default to is older than that.
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            package-lock.json
+
+      - name: Install
+        working-directory: web
+        run: npm ci --no-audit --no-fund
+
+      - name: Typecheck the dashboard
+        working-directory: web
+        run: npm run typecheck
+
+      - name: Install the bot
+        run: npm ci --no-audit --no-fund
+
+      # The bot's protocol is the UI's: a change there that breaks the bot is a
+      # change that breaks every run, so it is checked before anything is deployed.
+      - name: Typecheck the bot
+        run: npx tsc -p tsconfig.json --noEmit
+
+      - name: Test
+        working-directory: web
+        run: npm test
+
+      - name: Build
+        working-directory: web
+        run: npm run build
+
+      - name: Apply migrations
+        if: ${{ !inputs.skip_migrations }}
+        working-directory: web
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          # Migrations are idempotent: `apply` records what it ran and skips it
+          # next time. A deploy that skipped them would start with a schema the
+          # code does not match, and every query would fail with "no such table".
+          npx wrangler d1 migrations apply opencode-web --remote
+
+      - name: Deploy
+        id: deploy
+        working-directory: web
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          # `database_id` is committed, so the only thing wrangler needs is the
+          # token. The output is captured because it names the URL that was just
+          # published, which is what the health check below asks.
+          npx wrangler deploy 2>&1 | tee deploy.log
+          url="$(grep -oE 'https://[a-z0-9-]+\.workers\.dev' deploy.log | head -1)"
+          if [ -z "$url" ]; then
+            echo "::warning::the deploy output did not name a workers.dev URL; trying the configured one"
+            url="https://opencode-actions-web.ealvarado3677.workers.dev"
+          fi
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+
+      - name: Health
+        working-directory: web
+        env:
+          TARGET: ${{ steps.deploy.outputs.url }}
+        run: |
+          set -euo pipefail
+          # The deploy command reporting success is not the same as the Worker
+          # answering: a binding that was not provisioned fails on the first
+          # request, not on upload. `/api/health` reads the database, so a missing
+          # D1 binding or an unapplied migration fails here.
+          echo "checking $TARGET/api/health"
+          for attempt in 1 2 3 4 5; do
+            body="$(curl -fsS "$TARGET/api/health" 2>/dev/null || true)"
+            if printf '%s' "$body" | grep -q '"ok":true'; then
+              echo "healthy: $body"
+              exit 0
+            fi
+            echo "  attempt $attempt: $(printf '%s' "$body" | head -c 200)"
+            sleep 6
+          done
+          echo "::error::the dashboard did not report healthy after five attempts"
+          exit 1
