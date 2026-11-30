@@ -425,7 +425,9 @@ app.post("/api/trace", async (c) => {
   if (!run) throw new HTTPException(500, { message: "could not record the run" })
 
   if (payload.events.length) {
-    const placeholders = payload.events.map(() => "(?, ?, ?, ?)").join(",")
+    // Five columns, five markers. Four here is what made every ingest fail with a
+    // binding count mismatch the handler could only report as a 500.
+    const placeholders = payload.events.map(() => "(?, ?, ?, ?, ?)").join(",")
     const statement = c.env.DB.prepare(`INSERT INTO trace_events (run_id, seq, kind, payload, at) VALUES ${placeholders}`)
     const values: unknown[] = []
     for (const event of payload.events) {
