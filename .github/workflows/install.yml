@@ -15,6 +15,11 @@ on:
   push:
     branches: [main]
     paths:
+      # The generated template pins the version, so every release is a template
+      # change even when no source file did. Leaving `package.json` out meant a
+      # bump published to npm and never reached a repository: the installer
+      # compares content, found it equal to what it wrote last time, and skipped.
+      - "package.json"
       - "src/detect.ts"
       - "src/install.ts"
       - "action.yml"
