@@ -240,7 +240,15 @@ export function mentionsBot(body) {
   // Code blocks are not requests: a review comment quoting the docs is not a
   // command, and neither is an example in a bug report.
   const clean = body.replace(/```[\s\S]*?```/g, "")
-  return /(^|\s)\/(bot|oc)\b/i.test(clean) || /(^|\s)@[a-z0-9-]*(bot|opencode)/i.test(clean)
+  if (/(^|\s)\/(bot|oc)\b/i.test(clean)) return true
+  if (/(^|\s)@[a-z0-9-]*(bot|opencode)/i.test(clean)) return true
+  // A bare `/` is how anyone starts: it is the first thing typed, and the CLI
+  // answers it with the command list. Filtering it here made the bot silent to
+  // the one input everybody tries first -- identical to the bot being down.
+  // Narrow on purpose: the whole comment has to be the slash, so prose that
+  // happens to contain one does not start a run.
+  if (clean.trim() === "/") return true
+  return false
 }
 
 // ---------------------------------------------------------------- GitHub I/O

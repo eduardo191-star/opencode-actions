@@ -143,6 +143,14 @@ test("a command inside a code block does not count", () => {
   assert.equal(mentionsBot("```\n/bot review\n```"), false)
   assert.equal(mentionsBot("/bot review"), true)
   assert.equal(mentionsBot("hey @opencode-bot-new explain this"), true)
+
+  // A bare `/` is the first thing anyone types, and the CLI answers it with the
+  // command list. Filtering it at the worker made the bot silent to that.
+  assert.equal(mentionsBot("/"), true)
+  assert.equal(mentionsBot("  /  "), true)
+  // But prose that merely contains one is not a request.
+  assert.equal(mentionsBot("the path is /usr/local and it fails"), false)
+  assert.equal(mentionsBot("and/or"), false)
 })
 
 test("the install workflow failing does not trigger the autofix either", () => {
