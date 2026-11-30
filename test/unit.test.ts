@@ -1319,3 +1319,35 @@ test("a commit the agent made is still work the bot commits", async () => {
   assert.deepEqual([...commit.files].sort(), ["a.txt", "b.txt"])
   assert.match(g(["log", "-1", "--pretty=%s"]), /^feat: the change \[skip ci\]$/)
 })
+
+// The pass has to know where it started. Deriving it afterwards from a base ref
+// would either miss the agent's commits or rewind past commits already on the
+// branch and re-commit them under the bot's name.
+test("collectWork collapses only what the pass added", async () => {
+  const { collectWork } = await import("../dist/git.js")
+  const { execFileSync } = await import("node:child_process")
+  const { mkdtempSync, writeFileSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+
+  const dir = mkdtempSync(join(tmpdir(), "oc-range-"))
+  const g = (args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "pipe" }).toString().trim()
+  g(["init", "-q", "."])
+  g(["config", "user.email", "a@b"])
+  g(["config", "user.name", "a"])
+
+  // Work that was already on the branch before this pass.
+  writeFileSync(join(dir, "old.txt"), "earlier\n")
+  g(["add", "-A"]); g(["commit", "-qm", "earlier work"])
+  const startSha = g(["rev-parse", "HEAD"])
+
+  // The agent's own commit on top of it.
+  writeFileSync(join(dir, "new.txt"), "this pass\n")
+  g(["add", "-A"]); g(["commit", "-qm", "agent commit"])
+
+  const work = await collectWork(dir, startSha, DEFAULT_CONFIG)
+  assert.deepEqual(work.changedFiles, ["new.txt"], "only this pass's file")
+
+  // The earlier commit is still there, untouched: the collapse stopped at startSha.
+  assert.equal(g(["rev-list", "--count", "HEAD"]), "1")
+  assert.equal(g(["log", "-1", "--pretty=%s"]), "earlier work")
+})

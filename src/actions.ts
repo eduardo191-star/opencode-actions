@@ -508,6 +508,7 @@ export async function handleWorkflowFailure(ctx: Context, runId: number) {
     title: parsed.commit_message ?? `ci: fix ${run.name}`,
     base: bot(config).autofix?.open_pr === false ? run.head_branch : (bot(config).base_branch ?? "main"),
     body: autofixBody(config, parsed, { runUrl: run.html_url, branch: run.head_branch }),
+    startSha: result.startSha,
   })
 
   if (changed?.pr && permission(config, "comment") === "allow") {
@@ -734,7 +735,7 @@ export async function handleComment(
 
   // Commit before commenting: the comment is the receipt for the work, and a
   // receipt that arrives before the commit can describe a push that then fails.
-  const pushed = writes ? await commitCommandWork(ctx, input, invocation.command, result.text) : null
+  const pushed = writes ? await commitCommandWork(ctx, input, invocation.command, result.text, result.startSha) : null
   const body = pushed?.commit
     ? `${result.text.trim()}\n\n---\n\nCommitted \`${pushed.commit}\` to \`${pushed.branch}\`.`
     : result.text
@@ -762,14 +763,14 @@ async function commitCommandWork(
   input: { issueNumber: number; kind: "issue" | "pull_request" },
   command: string,
   summary: string,
+  startSha?: string,
 ): Promise<{ commit?: string; branch?: string; pr?: number } | null> {
   const { github, repo, config } = ctx
   if (permission(config, "push_pr_branch") !== "allow") return null
 
   // The base is the branch the run started on, so whatever the agent committed
   // on top of it is collected rather than mistaken for "nothing changed".
-  const start = await git(ctx.workspace, ["rev-parse", "HEAD"])
-  const current = await collectWork(ctx.workspace, start.stdout.trim(), config)
+  const current = await collectWork(ctx.workspace, startSha ?? null, config)
   // Generated artifacts are filtered exactly as a normal commit filters them: a
   // `__pycache__` from running the tests is not a change.
   const touched = current.changedFiles.filter((file) => !isGeneratedArtifact(file))
@@ -957,6 +958,12 @@ async function runWithPrompt(
   // A model named in the message wins over the configured one for this run only.
   const model = resolveModel(configured, overrides ?? { text: "" })
 
+  // Recorded before the agent runs: it is the only reliable "where this pass
+  // started" marker. Deriving it afterwards from a base ref would either miss
+  // the agent's own commits or, worse, rewind past commits that were already on
+  // the branch and re-commit them under the bot's name.
+  const startSha = await git(ctx.workspace, ["rev-parse", "HEAD"]).then((r) => r.stdout.trim()).catch(() => "")
+
   ctx.log(`opencode run (${mode})${model ? ` with ${model}` : ""}`)
   let result = await runOpencode({
     message: `${prompt}\n\nThe result file is: ${resultPath}`,
@@ -972,7 +979,8 @@ async function runWithPrompt(
     live: feature(ctx.config, "live_log"),
   })
 
-  return attachResult(result, resultPath)
+  const attached = await attachResult(result, resultPath)
+  return Object.assign(attached, { startSha })
 }
 
 async function attachResult(result: RunResult, resultPath: string) {
@@ -1029,7 +1037,7 @@ export async function implementOnBranch(
   // If the agent committed for itself, the tree is clean and this would read as
   // "no change". Collapsing its commits turns them back into the change the bot
   // commits, which is where the skip marker and the trailer belong.
-  const current = await collectWork(ctx.workspace, pull.head.sha, config)
+  const current = await collectWork(ctx.workspace, result.startSha || pull.head.sha, config)
   if (!current.dirty) {
     ctx.log("the agent produced no file changes")
     if (permission(config, "comment") === "allow") {
@@ -1052,14 +1060,14 @@ export async function implementOnBranch(
 async function pushChanges(
   ctx: Context,
   _content: Record<string, unknown>,
-  options: { branch: string; openPr: boolean; title: string; base: string; body: string },
+  options: { branch: string; openPr: boolean; title: string; base: string; body: string; startSha?: string },
 ) {
   const { github, repo, config } = ctx
   if (bot(config).write === false) {
     ctx.log("bot.write is false; refusing to push")
     return null
   }
-  const current = await collectWork(ctx.workspace, null, config)
+  const current = await collectWork(ctx.workspace, options.startSha ?? null, config)
   if (!current.dirty) {
     ctx.log("the agent produced no file changes")
     return null
