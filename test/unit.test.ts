@@ -1493,3 +1493,25 @@ echo '{"type":"step_finish","part":{"cost":0,"tokens":{"input":1,"output":1}}}'
   const result = await runOpencode({ message: "go", cwd: dir, executable: fake, live: false })
   assert.equal(result.answer, "Direct answer.")
 })
+
+// ------------------------------------------------- colour in the Actions log
+
+// GitHub's log viewer prints an escape sequence as literal `^[[90m` text, so a
+// coloured log is worse there than a plain one. The action always runs in
+// `github` mode, and relying on NO_COLOR to have been set put the codes in every
+// live run.
+test("the github renderer writes no escape sequences", async () => {
+  const { createRenderer } = await import("../dist/runner.js")
+  let buffer = ""
+  const sink = { write: (chunk: string) => ((buffer += chunk), true) } as unknown as NodeJS.WritableStream
+
+  const renderer = createRenderer("github", sink)
+  renderer.toolLine("≡", "filesystem:read text file", "/a/README.md")
+  renderer.note("a note")
+  renderer.toolOutput("output line")
+  renderer.summary({ cost: 0.001, tokens: { input: 10, output: 5 }, durationMs: 1000, tools: 1 })
+  renderer.close()
+
+  assert.ok(buffer.includes("::group::"), "it is still a foldable group")
+  assert.ok(!/\x1b\[/.test(buffer), `escape sequences leaked: ${JSON.stringify(buffer.slice(0, 120))}`)
+})

@@ -81,7 +81,11 @@ export const ANSI = {
   blue: "\x1b[34m",
 }
 
-const useColor = process.env.NO_COLOR === undefined && process.env.TERM !== "dumb"
+// Colour is for a terminal. GitHub's log viewer prints the escape sequences as
+// literal `^[[90m` text, which is worse than no colour at all -- and the action
+// runs in `github` mode, so that is the common case. `createRenderer` turns this
+// off for that mode instead of relying on the environment to have done it.
+let useColor = process.env.NO_COLOR === undefined && process.env.TERM !== "dumb"
 const c = (code: string, text: string) => (useColor ? `${code}${text}${ANSI.reset}` : text)
 
 export type RenderMode = "github" | "plain" | "none"
@@ -129,6 +133,11 @@ export function createRenderer(mode: RenderMode = "github", out: NodeJS.Writable
   let started = Date.now()
   let outputLines = 0
   let tools = 0
+
+  // Decided by the mode, not by the caller's environment: an action step has no
+  // terminal, and the log is read in a browser.
+  const previousColor = useColor
+  if (mode === "github") useColor = false
 
   if (mode === "github") {
     // GitHub folds long output; each step gets a ::group:: so the run log reads like a TUI.
@@ -208,6 +217,7 @@ export function createRenderer(mode: RenderMode = "github", out: NodeJS.Writable
     },
     close() {
       if (mode === "github") write("::endgroup::")
+      useColor = previousColor
     },
   }
 }
