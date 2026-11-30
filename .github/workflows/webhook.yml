@@ -18,6 +18,10 @@ on:
     paths:
       - "webhook/**"
       - ".github/workflows/webhook.yml"
+      # The vars the Worker reads are in `wrangler.toml`, so changing one has to
+      # redeploy: a `[vars]` edit that never reached the Worker is how the deployed
+      # copy kept the previous app's slug and stopped answering its own mentions.
+      - "wrangler.toml"
   workflow_dispatch:
 
 permissions:
