@@ -189,6 +189,13 @@ export function workflowPermissions(options: { contents: "read" | "write" }): st
     "  pages: write",
     "  security-events: write",
     "  models: read",
+    // Without this, a push that touches `.github/workflows/` is refused with
+    // "refusing to allow a GitHub App to create or update workflow ... without
+    // `workflows` permission". The app's own installation token carries the
+    // scope, but this block caps `GITHUB_TOKEN`, which is the credential any
+    // fallback path uses -- and a task that legitimately edits a workflow would
+    // fail at the push, after the agent had already done the work.
+    "  workflows: write",
   ].join("\n")
 }
 

@@ -289,6 +289,16 @@ export async function push(cwd: string, branch: string, config: BotConfig, optio
     const detail = sanitize(result.stderr, token)
     // A non-fast-forward is the one push failure with an instruction attached:
     // someone else wrote to the branch between the checkout and this push.
+    // The workflow rejection is the one push failure that is a configuration
+    // problem rather than a race, and GitHub's message names the permission but
+    // not where to set it.
+    if (/without `workflows` permission|workflows permission/i.test(detail)) {
+      const files = [...detail.matchAll(/workflow `([^`]+)`/g)].map((match) => match[1])
+      throw new Error(
+        `git push rejected: GitHub refuses a push that changes ${files.length ? files.join(", ") : "a workflow file"} unless the credential has the \`workflows\` scope. ` +
+          `Grant the app "Workflows: Read and write" at https://github.com/settings/apps/${process.env.OPENCODE_APP_SLUG ?? "opencode-actions-bot-new"}/permissions, accept the new permissions for the installation, and make sure the workflow's \`permissions:\` block includes \`workflows: write\`.`,
+      )
+    }
     if (/non-fast-forward|fetch first|rejected/i.test(detail)) {
       throw new Error(
         `git push rejected: ${branch} moved while this run was working. Re-run the command to pick up the new commits.\n${detail}`,

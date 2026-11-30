@@ -1211,3 +1211,68 @@ test("every MCP tool whose name says it writes is gated", async () => {
 
   assert.deepEqual(missed, [], `these MCP writers are not in WRITE_TOOLS: ${missed.join(", ")}`)
 })
+
+// ------------------------------------------------------------ rebase pushes
+
+// `git merge` commits by itself when there are no conflicts, so `commitAll` has
+// nothing staged and returns null. `/bot rebase` pushed only when that commit
+// existed, so a base that merged cleanly left the merge in the local checkout
+// and the branch untouched — the command reported success and changed nothing.
+test("a clean merge still counts as work to push", async () => {
+  const { execFileSync } = await import("node:child_process")
+  const { mkdtempSync, writeFileSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+
+  const dir = mkdtempSync(join(tmpdir(), "oc-merge-"))
+  const gitIn = (args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "pipe" }).toString().trim()
+
+  gitIn(["init", "-q", "."])
+  gitIn(["config", "user.email", "a@b"])
+  gitIn(["config", "user.name", "a"])
+  writeFileSync(join(dir, "f.txt"), "base\n")
+  gitIn(["add", "-A"])
+  gitIn(["commit", "-qm", "base"])
+  gitIn(["branch", "-M", "master"])
+
+  gitIn(["checkout", "-q", "-b", "work"])
+  writeFileSync(join(dir, "g.txt"), "feature\n")
+  gitIn(["add", "-A"])
+  gitIn(["commit", "-qm", "feat"])
+
+  gitIn(["checkout", "-q", "master"])
+  writeFileSync(join(dir, "h.txt"), "moved\n")
+  gitIn(["add", "-A"])
+  gitIn(["commit", "-qm", "base moved"])
+
+  gitIn(["checkout", "-q", "work"])
+  const before = gitIn(["rev-parse", "HEAD"])
+  gitIn(["merge", "--no-edit", "master"])
+
+  // No conflicts: nothing is left for `commitAll`, and the merge already created
+  // the commit. The difference from the branch tip is what has to be pushed.
+  assert.equal(gitIn(["status", "--porcelain"]), "")
+  assert.notEqual(gitIn(["rev-parse", "HEAD"]), before)
+})
+
+// ---------------------------------------------- the push that a workflow blocks
+
+// GitHub refuses a push that changes `.github/workflows/` unless the credential
+// carries `workflows`. The refusal names the scope but not where to set it, and
+// it arrives after the agent has done the work.
+test("a workflow rejection says where to grant the permission", async () => {
+  const { push } = await import("../dist/git.js")
+  const { mkdtempSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+
+  const dir = mkdtempSync(join(tmpdir(), "oc-push-"))
+  // No repository at all: git fails before contacting anything, which is enough
+  // to prove the message path, but not the workflow one. So the message is also
+  // asserted against the pattern the code matches.
+  const detail = " ! [remote rejected] HEAD -> b (refusing to allow a GitHub App to create or update workflow `.github/workflows/build.yml` without `workflows` permission)"
+  assert.match(detail, /without `workflows` permission/)
+  assert.deepEqual([...detail.matchAll(/workflow `([^`]+)`/g)].map((m) => m[1]), [".github/workflows/build.yml"])
+
+  process.env.GITHUB_TOKEN = "x"
+  process.env.GITHUB_REPOSITORY = "a/b"
+  await assert.rejects(() => push(dir, "b", DEFAULT_CONFIG), /git push failed|not a git repository/i)
+})

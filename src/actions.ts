@@ -889,12 +889,33 @@ export async function resolveConflicts(ctx: Context, number: number) {
     if (left.stdout.trim()) return { resolved: false, reason: `conflicts remain in ${left.stdout.trim().split("\n").join(", ")}` }
   }
 
+  // The merge may have produced the commit itself.
+  //
+  // `git merge` commits when it succeeds without conflicts, so nothing is left
+  // in the working tree for `commitAll` to stage and it returns null. Pushing
+  // only when `commitAll` found something meant `/bot rebase` against a base
+  // that merged cleanly did nothing at all: the resume-shaped success path, with
+  // the merge sitting in the local checkout and discarded with the job.
   const commit = await commitAll(ctx.workspace, `chore: merge ${base} into ${branch}`, config)
-  // The shared helper, not a bare `git push`: it runs the branch permission
-  // check and uses the same token as every other write, so a conflict fix cannot
-  // reach a branch the bot is not allowed to touch.
-  if (commit) await push(ctx.workspace, branch, config)
-  return { resolved: true, files: commit?.files.length ?? 0 }
+
+  // A conflict resolution leaves its files uncommitted, so the commit above is
+  // the usual case. A clean merge needs no second commit — push what the merge
+  // already made, provided it actually differs from the branch remotely.
+  const remote = await git(ctx.workspace, ["rev-parse", `origin/${branch}`]).catch(() => null)
+  const local = await git(ctx.workspace, ["rev-parse", "HEAD"])
+  const ahead = !remote || remote.stdout.trim() !== local.stdout.trim()
+  if (ahead) {
+    // The shared helper, not a bare `git push`: it runs the branch permission
+    // check and uses the same token as every other write, so a conflict fix
+    // cannot reach a branch the bot is not allowed to touch.
+    await push(ctx.workspace, branch, config)
+    ctx.log(`${commit ? "resolved and committed" : "merged"}: pushed to ${branch}`)
+  } else {
+    // Already up to date is a success, not a silent no-op: the branch had the
+    // base merged into it from a previous run.
+    ctx.log(`${branch} already contains ${base}`)
+  }
+  return { resolved: true, files: commit?.files.length ?? 0, merged: !commit }
 }
 
 export async function describePull(ctx: Context, number: number, overrides?: RequestOverrides) {

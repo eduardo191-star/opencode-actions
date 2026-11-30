@@ -44,6 +44,11 @@ async function main() {
   // app credentials: it is scoped to the installed repositories and to the
   // permissions the owner granted, so it cannot write anywhere else. The token
   // is also exported as GITHUB_TOKEN because `git push` reads it from there.
+  const log = (message: string) => {
+    // Everything diagnostic goes to stderr so the workflow can capture stdout.
+    process.stderr.write(`[opencode-actions] ${message}\n`)
+  }
+
   const app = appCredentialsFromEnv()
   let token: string
   if (app) {
@@ -56,8 +61,17 @@ async function main() {
     }
     token = (await installationToken(app, installation.id)).token
     process.env.GITHUB_TOKEN = token
+    // Which credential wrote is the first question after a 403, and it is not
+    // visible from the log otherwise: the app token and the workflow token look
+    // identical to `git push`. The installation id and its expiry are enough to
+    // tell them apart and to know when a stale token is suspected.
+    log(
+      `credentials: GitHub App installation ${installation.id} ` +
+        `(expires ${new Date(Date.now() + 60 * 60 * 1000).toISOString().slice(11, 16)} UTC)`,
+    )
   } else {
     token = tokenFromEnv()
+    log(`credentials: GITHUB_TOKEN from the workflow; the app is not configured`)
   }
 
   const github = new GitHub({ token })
@@ -75,11 +89,6 @@ async function main() {
   // here so it sees the same rules this run was compiled with — a server that
   // reloaded the remote config on its own could enforce a different version.
   process.env.OPENCODE_ACTIONS_CONFIG ??= JSON.stringify(config)
-
-  const log = (message: string) => {
-    // Everything diagnostic goes to stderr so the workflow can capture stdout.
-    process.stderr.write(`[opencode-actions] ${message}\n`)
-  }
 
   log(`config sources: ${sources.join(" → ")}`)
   log(`repository: ${repo.owner}/${repo.repo}`)
