@@ -120,6 +120,10 @@ jobs:
           # answering: a binding that was not provisioned fails on the first
           # request, not on upload. `/api/health` reads the database, so a missing
           # D1 binding or an unapplied migration fails here.
+          # The workers.dev hostname first, on purpose: it is exempt from the
+          # redirect to the custom domain, so it answers as soon as the upload
+          # lands — before DNS or a certificate for the domain has settled.
+          TARGET="${TARGET_WORKERS_DEV:-$TARGET}"
           echo "checking $TARGET/api/health"
           for attempt in 1 2 3 4 5; do
             body="$(curl -fsS "$TARGET/api/health" 2>/dev/null || true)"

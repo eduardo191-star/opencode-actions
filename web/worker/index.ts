@@ -60,6 +60,31 @@ export { Room } from "./room.js"
 
 const app = new Hono<{ Bindings: Env; Variables: Variables }>()
 
+/**
+ * One address per deployment.
+ *
+ * The workers.dev hostname keeps serving the same bundle after the custom domain
+ * is attached, and the OAuth callback is registered against **one** of them. So a
+ * stale tab on the other renders a page whose sign-in button is refused by GitHub
+ * with a `redirect_uri` mismatch — which looks like a broken button, because
+ * nothing happens when it is clicked.
+ *
+ * Redirecting from any other hostname to the configured one removes the stale-tab
+ * failure entirely. `/api/health` is exempt: the deploy workflow checks it before
+ * DNS for the custom domain has settled.
+ */
+const CANONICAL = "bot.echosmart.me"
+
+app.use("*", async (c, next) => {
+  const url = new URL(c.req.url)
+  if (url.hostname !== CANONICAL && !url.pathname.startsWith("/api/health")) {
+    // `308` keeps the method and body; a plain `301` would turn a POST into a GET
+    // in some clients.
+    return c.redirect(`https://${CANONICAL}${url.pathname}${url.search}`, 308)
+  }
+  await next()
+})
+
 // ------------------------------------------------------------------ helpers
 
 /** Every route that needs a person goes through this. */
