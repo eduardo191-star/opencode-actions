@@ -27,7 +27,6 @@ permissions:
   pages: write
   security-events: write
   models: read
-  workflows: write
 
 concurrency:
   # One run per thread: a newer request for the same issue or pull request
@@ -76,7 +75,7 @@ jobs:
           # Pinned, not a floating tag. npm's CDN served the previous release
           # minutes after a publish, so a fix already on npm was not the one
           # that ran.
-          version: 0.2.27
+          version: 0.2.28
           github-token: ${{ secrets.GITHUB_TOKEN }}
           # Empty for a manual run: GitHub's own event file describes the
           # dispatch, not the event being handled, and the CLI says so.
