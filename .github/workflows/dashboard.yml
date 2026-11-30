@@ -98,8 +98,12 @@ jobs:
           # `database_id` is committed, so the only thing wrangler needs is the
           # token. The output is captured because it names the URL that was just
           # published, which is what the health check below asks.
-          npx wrangler deploy 2>&1 | tee deploy.log
-          url="$(grep -oE 'https://[a-z0-9-]+\.workers\.dev' deploy.log | head -1)"
+          # Captured into a variable rather than piped to `tee`: with `pipefail`,
+          # `grep … | head -1` fails, because `head` closing the pipe is a SIGPIPE
+          # in `grep` — so a successful deploy reported failure one step later.
+          output="$(npx wrangler deploy 2>&1)"
+          printf '%s\n' "$output"
+          url="$(printf '%s\n' "$output" | grep -oE 'https://[a-z0-9-]+\.workers\.dev' | head -1 || true)"
           if [ -z "$url" ]; then
             echo "::warning::the deploy output did not name a workers.dev URL; trying the configured one"
             url="https://opencode-actions-web.ealvarado3677.workers.dev"
