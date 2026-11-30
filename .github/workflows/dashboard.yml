@@ -76,8 +76,10 @@ jobs:
         working-directory: web
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          # A variable, not a secret: an account id is not a credential, and a
+          # duplicate key here is what makes GitHub reject the whole file with no
+          # job and one line saying so.
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -euo pipefail
           # Migrations are idempotent: `apply` records what it ran and skips it
