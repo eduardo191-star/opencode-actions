@@ -1441,3 +1441,55 @@ test("the workflow permissions block uses only scopes GitHub accepts", async () 
     }
   }
 })
+
+// ------------------------------------------------- the answer, not the narration
+
+// A reply opened with "I'll start by reading the README" followed by the actual
+// answer. Those lines are the model narrating what it is about to do: useful in
+// the log, where they show why a tool was called, and out of place in a comment
+// on an issue, where they read as the bot talking to itself.
+test("only the text after the last tool call is the answer", async () => {
+  const { runOpencode } = await import("../dist/runner.js")
+  const { mkdtempSync, writeFileSync, chmodSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+
+  const dir = mkdtempSync(join(tmpdir(), "oc-answer-"))
+  const fake = join(dir, "fake")
+  writeFileSync(
+    fake,
+    `#!/bin/sh
+echo '{"type":"step_start","part":{"snapshot":{"agent":"build","model":{"id":"m"}}}}'
+echo '{"type":"text","part":{"text":"I will start by reading the README."}}'
+echo '{"type":"tool_use","part":{"tool":"filesystem_read_text_file","state":{"status":"completed","input":{"path":"README.md"},"output":"docs"}}}'
+echo '{"type":"text","part":{"text":"The answer."}}'
+echo '{"type":"step_finish","part":{"cost":0,"tokens":{"input":1,"output":1}}}'
+`,
+  )
+  chmodSync(fake, 0o755)
+
+  const result = await runOpencode({ message: "go", cwd: dir, executable: fake, live: false })
+
+  assert.match(result.text, /I will start by reading/)
+  assert.equal(result.answer, "The answer.")
+})
+
+// A model that answers without calling a tool still has an answer.
+test("a model that never calls a tool answers with everything it said", async () => {
+  const { runOpencode } = await import("../dist/runner.js")
+  const { mkdtempSync, writeFileSync, chmodSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+
+  const dir = mkdtempSync(join(tmpdir(), "oc-answer2-"))
+  const fake = join(dir, "fake")
+  writeFileSync(
+    fake,
+    `#!/bin/sh
+echo '{"type":"text","part":{"text":"Direct answer."}}'
+echo '{"type":"step_finish","part":{"cost":0,"tokens":{"input":1,"output":1}}}'
+`,
+  )
+  chmodSync(fake, 0o755)
+
+  const result = await runOpencode({ message: "go", cwd: dir, executable: fake, live: false })
+  assert.equal(result.answer, "Direct answer.")
+})

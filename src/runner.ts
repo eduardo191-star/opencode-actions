@@ -41,6 +41,15 @@ export interface RunResult {
   exitCode: number
   /** Final assistant text (concatenated). */
   text: string
+  /**
+   * The part of `text` that answers the request.
+   *
+   * Text before a tool call is the model narrating what it is about to do
+   * ("I'll start by reading the README"). That belongs in the log and is wrong
+   * in a reply, where it reads as the bot talking to itself before answering.
+   * This is everything after the last tool call, or `text` when no tool was used.
+   */
+  answer: string
   /** Every text chunk in order. */
   chunks: string[]
   /** Tool calls in order. */
@@ -313,6 +322,7 @@ export async function runOpencode(options: RunOptions): Promise<RunResult> {
     ok: false,
     exitCode: -1,
     text: "",
+    answer: "",
     chunks: [],
     tools: [],
     cost: 0,
@@ -330,6 +340,8 @@ export async function runOpencode(options: RunOptions): Promise<RunResult> {
     })
 
     let buffer = ""
+    let answerBuffer = ""
+    let answerStarted = false
     const handle = (event: Record<string, any>) => {
       result.events.push(event)
       if (event.sessionID) result.sessionID = event.sessionID
@@ -354,6 +366,11 @@ export async function runOpencode(options: RunOptions): Promise<RunResult> {
           if (chunk) {
             result.text += chunk
             result.chunks.push(chunk)
+            // Text that arrives *after* the last tool call is the answer. Text
+            // between tool calls is a plan being narrated -- "I'll start by
+            // reading the README" -- and posting it alongside the answer is what
+            // made a reply open with the model talking to itself.
+            if (result.tools.length > 0) answerBuffer += chunk
             renderer?.text(chunk)
           }
           break
@@ -379,6 +396,10 @@ export async function runOpencode(options: RunOptions): Promise<RunResult> {
             error: typeof state.error === "string" ? state.error : undefined,
           }
           result.tools.push(entry)
+          // A tool call means anything said before it was commentary, so the
+          // answer restarts from here.
+          answerBuffer = ""
+          answerStarted = true
           if (renderer) {
             const view = describeTool(name, input)
             renderer.toolLine(view.icon, view.title, view.detail)
@@ -473,6 +494,9 @@ export async function runOpencode(options: RunOptions): Promise<RunResult> {
         }
       }
       result.exitCode = code ?? -1
+      // Fall back to everything when the model answered without a tool call: a
+      // short question can be answered directly, and then all of `text` is it.
+      result.answer = answerBuffer.trim() || (answerStarted ? "" : result.text.trim())
       result.ok = code === 0 && !result.error
       if (!result.ok && !result.error) result.error = stderr.trim().split("\n").slice(-5).join("\n")
       if (!result.ok && renderer) {

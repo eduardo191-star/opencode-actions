@@ -206,7 +206,7 @@ function parseReview(result: RunResult, ctx: Context): ReviewResult {
   const parsed = result.resultJson as Partial<ReviewResult> | null
   if (!parsed) {
     ctx.log("the agent did not write a structured review; falling back to its text")
-    return { summary: result.text.trim() || "No review produced.", verdict: "COMMENT", findings: [] }
+    return { summary: spoken(result), verdict: "COMMENT", findings: [] }
   }
   const review = bot(ctx.config).review ?? {}
   const min = severityRank(review.min_severity ?? "low")
@@ -417,7 +417,7 @@ export async function handleIssue(
   const body =
     parsed && parsed.summary
       ? issueTriageBody(config, parsed, { model: compiled.model, cost: result.cost })
-      : commandReplyBody(config, result.text, { actor: "opencode", command: mode })
+      : commandReplyBody(config, spoken(result), { actor: "opencode", command: mode })
 
   if (parsed?.labels?.length && permission(config, "manage_issues") === "allow") {
     const labels = bot(config).labels ?? []
@@ -487,7 +487,7 @@ export async function handleWorkflowFailure(ctx: Context, runId: number) {
   if (!parsed?.fixable) {
     if (permission(config, "comment") === "allow" && run.pull_requests[0]) {
       await github.comment(repo, run.pull_requests[0].number, autofixBody(config, {
-        diagnosis: parsed?.diagnosis ?? result.text,
+        diagnosis: parsed?.diagnosis ?? spoken(result),
         fixable: false,
         summary: "",
         explanation: "",
@@ -735,16 +735,29 @@ export async function handleComment(
 
   // Commit before commenting: the comment is the receipt for the work, and a
   // receipt that arrives before the commit can describe a push that then fails.
-  const pushed = writes ? await commitCommandWork(ctx, input, invocation.command, result.text, result.startSha) : null
+  const pushed = writes ? await commitCommandWork(ctx, input, invocation.command, spoken(result), result.startSha) : null
   const body = pushed?.commit
-    ? `${result.text.trim()}\n\n---\n\nCommitted \`${pushed.commit}\` to \`${pushed.branch}\`.`
-    : result.text
+    ? `${spoken(result)}\n\n---\n\nCommitted \`${pushed.commit}\` to \`${pushed.branch}\`.`
+    : spoken(result)
 
   if (permission(config, "comment") === "allow") {
     await github.comment(repo, input.issueNumber, commandReplyBody(config, body, { actor: input.actor, command: invocation.command }))
   }
   await react(github, repo, subjectFor({ number: input.issueNumber, isPull: input.kind === "pull_request", commentId: input.commentId }), REACTIONS.done)
   return { replied: true, ...(pushed ?? {}) }
+}
+
+/**
+ * What the model said, with the narration it said along the way removed.
+ *
+ * A reply that opens with "I'll start by reading the README" and then answers is
+ * the model thinking out loud: those lines are useful in the run log, where they
+ * show why a tool was called, and out of place in a comment on an issue, where
+ * they read as the bot talking to itself. `result.answer` is the text after the
+ * last tool call; `result.text` is the whole transcript.
+ */
+function spoken(result: { answer?: string; text: string }): string {
+  return (result.answer ?? "").trim() || result.text.trim()
 }
 
 /** Commands whose job is to change the repository, not to describe it. */
@@ -939,7 +952,7 @@ export async function describePull(ctx: Context, number: number, overrides?: Req
     title: pull.title,
   }), compiled.content, overrides)
   if (permission(config, "manage_pull_requests") !== "allow") return { rejected: "manage_pull_requests is not allowed" }
-  await github.updatePull(repo, number, { body: result.text.trim() })
+  await github.updatePull(repo, number, { body: spoken(result) })
   return { described: true }
 }
 
@@ -1053,7 +1066,7 @@ export async function implementOnBranch(
   ctx.log(`pushed ${commit.sha.slice(0, 7)} to ${branch}`)
 
   await react(github, repo, subjectFor({ number: prNumber, isPull: true }), REACTIONS.done).catch(() => null)
-  return { changed: true, branch, sha: commit.sha, text: result.text.slice(0, 500) }
+  return { changed: true, branch, sha: commit.sha, text: spoken(result).slice(0, 500) }
 }
 
 /** Commit whatever the agent produced and push it to a branch, optionally opening a PR. */
@@ -1202,11 +1215,11 @@ export async function handleReviewComment(ctx: Context, payload: any) {
   }
 
   const body = pushed
-    ? `${result.text.trim()}
+    ? `${spoken(result)}
 
 ---
 Pushed as a commit on \`${payload.pull_request.head.ref}\`.`
-    : result.text.trim() || "I could not produce an answer for this comment."
+    : spoken(result) || "I could not produce an answer for this comment."
 
   await replyToReviewThread({ github, repo, pullNumber, commentId: comment.id, body })
   ctx.log(`replied to review comment ${comment.id}${pushed ? " and pushed a fix" : ""}`)
