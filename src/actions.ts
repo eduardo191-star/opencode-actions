@@ -29,7 +29,7 @@ import {
   type Finding,
   type ReviewResult,
 } from "./format.js"
-import { assertBranchWrites, assertWorkflowWrites, checkoutPullBranch, collectWork, commitAll, git, isGeneratedArtifact, push, sanitize, state } from "./git.js"
+import { assertBranchWrites, assertWorkflowWrites, checkoutPullBranch, collectWork, commitAll, git, isGeneratedArtifact, push, PushRejected, pushViaApi, sanitize, state } from "./git.js"
 import { helpText, canRun, parseInvocation, type ActorContext } from "./commands.js"
 import { ensureBranch, findPullForBranch, implementIssue, issueFromText, prepareWork, workBranch, type PreparedWork } from "./implement.js"
 import { closeLinkedIssues, commentMerge, mergeWithReason, react, REACTIONS, subjectFor } from "./signals.js"
@@ -801,10 +801,27 @@ async function commitCommandWork(
     const pull = await github.getPull(repo, input.issueNumber)
     const branch = pull.head.ref
     assertBranchWrites(config, branch)
-    assertWorkflowWrites(config, current.changedFiles)
+    // Committed before it is validated, for the same reason as in
+    // `implementIssue`: a refusal that leaves nothing behind is a refusal nobody
+    // can inspect, and the runner deletes the workspace either way.
     const commit = await commitAll(ctx.workspace, message, config)
     if (!commit) return null
-    await push(ctx.workspace, branch, config)
+    assertWorkflowWrites(config, current.changedFiles)
+    try {
+      try {
+      await push(ctx.workspace, branch, config)
+    } catch (error) {
+      if (!(error instanceof PushRejected)) throw error
+      const rescued = await pushViaApi(ctx.workspace, branch, github, repo, config)
+      if (!rescued) throw error
+      ctx.log(`push rejected; the merge landed through the API as ${rescued.sha.slice(0, 7)}`)
+    }
+    } catch (error) {
+      if (!(error instanceof PushRejected)) throw error
+      const rescued = await pushViaApi(ctx.workspace, branch, github, repo, config)
+      if (!rescued) throw error
+      ctx.log(`push rejected; the commit landed through the API as ${rescued.sha.slice(0, 7)}`)
+    }
     return { commit: commit.sha.slice(0, 7), branch }
   }
 
@@ -817,15 +834,17 @@ async function commitCommandWork(
   }).catch(() => null)
   if (!prepared || "rejected" in prepared) return null
 
-  assertWorkflowWrites(config, current.changedFiles)
+  // Committed before it is validated: see the pull-request path above.
   const commit = await commitAll(ctx.workspace, message, config)
   if (!commit) return null
+  assertWorkflowWrites(config, current.changedFiles)
 
   // Not `checkout -B <branch>`: the branch already exists remotely, seeded by
   // `prepareWork` with an empty commit so the draft pull request could be opened.
   // Starting the local branch at the current HEAD and pushing would be a
   // non-fast-forward against that seed and the whole command would be lost.
-  // `ensureBranch` rebases this commit onto the branch as it actually is.
+  // `ensureBranch` rebases this commit onto the branch as it actually is, and it
+  // owns the push — including its API rescue when the push is refused.
   await ensureBranch(ctx.github, ctx.repo, prepared.branch, prepared.base, ctx.workspace, config)
   return { commit: commit.sha.slice(0, 7), branch: prepared.branch, pr: prepared.pr?.number }
 }
@@ -1100,10 +1119,19 @@ export async function implementOnBranch(
     return { changed: false, branch }
   }
 
-  assertWorkflowWrites(config, current.changedFiles)
+  // Committed before it is validated, so a refusal leaves the change on the
+  // branch where it can be discussed instead of nowhere.
   const commit = await commitAll(ctx.workspace, `chore: ${instruction.slice(0, 60) || "apply the requested change"}`, config)
   if (!commit) return { changed: false, branch }
-  await push(ctx.workspace, branch, config)
+  assertWorkflowWrites(config, current.changedFiles)
+  try {
+    await push(ctx.workspace, branch, config)
+  } catch (error) {
+    if (!(error instanceof PushRejected)) throw error
+    const rescued = await pushViaApi(ctx.workspace, branch, github, repo, config)
+    if (!rescued) throw error
+    ctx.log(`push rejected; the commit landed through the API as ${rescued.sha.slice(0, 7)}`)
+  }
   ctx.log(`pushed ${commit.sha.slice(0, 7)} to ${branch}`)
 
   await react(github, repo, subjectFor({ number: prNumber, isPull: true }), REACTIONS.done).catch(() => null)

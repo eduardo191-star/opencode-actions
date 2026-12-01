@@ -1,5 +1,7 @@
 import { execFile } from "node:child_process"
 import { promisify } from "node:util"
+import { readFile } from "node:fs/promises"
+import { join } from "node:path"
 import type { BotConfig } from "./config.js"
 import { bot, permission } from "./config.js"
 
@@ -346,27 +348,117 @@ export async function push(cwd: string, branch: string, config: BotConfig, optio
       // token of a workflow cannot be granted that, so it is refused regardless
       // of the app's permissions. That is a task that should not touch `.github/`
       // and is reported as such.
-      throw new Error(
-        `git push rejected: the app is not allowed to change workflow files (${files.length ? files.join(", ") : "a workflow file"}).\n` +
+      throw new PushRejected(
+        `the app is not allowed to change workflow files (${files.length ? files.join(", ") : "a workflow file"}).\n` +
           `This is a GitHub App permission — not a key in the workflow's \`permissions:\` block, where it is invalid and stops the workflow from parsing.\n` +
           `  · The app needs "Workflows: Read and write": https://github.com/settings/apps/${process.env.OPENCODE_APP_SLUG ?? "opencode-actions-bot-new"}/permissions\n` +
           `  · The installation then has to be updated to accept it: https://github.com/settings/installations\n` +
           `  · If the app already has it, this change is the bot editing \`.github/workflows/\`, which it should not do during an issue; ask for the workflow change explicitly.`,
+        branch,
       )
     }
     if (/non-fast-forward|fetch first|rejected/i.test(detail)) {
-      throw new Error(
-        `git push rejected: ${branch} moved while this run was working. Re-run the command to pick up the new commits.\n${detail}`,
+      throw new PushRejected(
+        `${branch} moved while this run was working. Re-run the command to pick up the new commits.\n${detail}`,
+        branch,
       )
     }
-    throw new Error(`git push failed: ${detail}`)
+    throw new PushRejected(detail, branch)
   }
   return true
+}
+
+/**
+ * A push that GitHub refused, carrying what it said.
+ *
+ * The caller needs the distinction: a rejection is sometimes recoverable by
+ * another path (the contents API can land a commit a `git push` cannot), and
+ * sometimes it is a race worth one rebase. A plain `Error` forced every caller to
+ * parse the message again.
+ */
+export class PushRejected extends Error {
+  constructor(
+    readonly detail: string,
+    readonly branch: string,
+  ) {
+    super(`git push rejected: ${branch} moved or was refused.\n${detail}`)
+    this.name = "PushRejected"
+  }
 }
 
 export function sanitize(text: string, secret: string) {
   return text.split(secret).join("***")
 }
+
+/**
+ * Land the local commit through the API when `git push` was refused.
+ *
+ * A `git push` of a workflow file is refused for the **workflow token** — the one
+ * the checkout embedded in the remote — even when the app's installation token has
+ * `workflows: write`, because the credential used is the one in the URL, and
+ * `actions/checkout` put its own there. The contents API has no such rule: an
+ * installation token with `contents: write` and `workflows: write` can write the
+ * same files through it.
+ *
+ * This is the recovery path for the failure that used to throw the whole run away:
+ * the commit exists locally, the runner is about to be recycled, and "the work is
+ * lost" was the observable result. One commit at a time — the local branch is
+ * small, it is one task's work — and every file the commit touches is uploaded as
+ * a blob, which keeps binary files intact through base64.
+ */
+export async function pushViaApi(
+  cwd: string,
+  branch: string,
+  github: { createBlob: Function; createTree: Function; createCommit: Function; updateRef: Function; getRef: Function; getCommit: Function },
+  repo: { owner: string; repo: string },
+  config: BotConfig,
+): Promise<{ sha: string } | null> {
+  assertBranchWrites(config, branch)
+  const head = await git(cwd, ["rev-parse", "HEAD"])
+  const sha = head.stdout.trim()
+  if (!/^[0-9a-f]{40}$/.test(sha)) return null
+
+  // The commit's own parent, so the API commit sits where git would have put it.
+  const parent = (await git(cwd, ["rev-parse", "HEAD~1"]).catch(() => ({ stdout: "", code: 1 }))).stdout.trim()
+  if (!/^[0-9a-f]{40}$/.test(parent)) return null
+
+  // Every file the commit changed, as blobs.
+  const changed = (await git(cwd, ["diff-tree", "--no-commit-id", "--name-only", "-r", sha])).stdout.split("\n").filter(Boolean)
+  if (!changed.length) return null
+  assertWorkflowWrites(config, changed)
+
+  const entries: { path: string; mode: string; type: string; sha: string }[] = []
+  for (const file of changed) {
+    const content = await readFile(join(cwd, file)).catch(() => null)
+    if (!content) {
+      // A deletion: the tree entry omits the path, which `base_tree` handles.
+      continue
+    }
+    const blob = await github.createBlob(repo, content.toString("base64"), "base64")
+    if (!blob?.sha) return null
+    entries.push({ path: file, mode: "100644", type: "blob", sha: blob.sha })
+  }
+
+  const parentCommit = await github.getCommit(repo, parent)
+  if (!parentCommit?.tree?.sha) return null
+  const tree = await github.createTree(repo, { base_tree: parentCommit.tree.sha, tree: entries })
+  if (!tree?.sha) return null
+
+  const message = (await git(cwd, ["log", "-1", "--format=%B", sha])).stdout.trim()
+  const created = await github.createCommit(repo, {
+    message: message || "bot: apply the requested change",
+    tree: tree.sha,
+    parents: [parent],
+  })
+  if (!created?.sha) return null
+
+  // The ref may have moved while the blobs were uploading; the commit is what
+  // matters, and a fast-forward update is the honest result either way.
+  const updated = await github.updateRef(repo, branch, created.sha)
+  if (!updated) return null
+  return { sha: created.sha }
+}
+
 
 export async function diffForPR(cwd: string, base: string) {
   const result = await git(cwd, ["diff", "--stat", `${base}...HEAD`])

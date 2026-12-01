@@ -705,7 +705,13 @@ test("the branch and the draft pull request exist before the agent runs", async 
       created = true
       return {}
     },
-    createCommit: async () => ({ sha: "seeded" }),
+    // The seed needs the base commit's **tree**: passing the commit sha instead
+    // was the bug that made every seed fail with "Tree SHA is not a tree object".
+    getCommit: async () => ({ sha: "abc", tree: { sha: "tree-abc" } }),
+    createCommit: async (_ref: unknown, input: any) => {
+      calls.push(`createCommit tree=${input.tree}`)
+      return { sha: "seeded" }
+    },
     paginate: async () => [],
     createPull: async (_ref: unknown, pull: any) => {
       calls.push(`createPull ${pull.head} draft=${pull.draft}`)
@@ -727,6 +733,7 @@ test("the branch and the draft pull request exist before the agent runs", async 
   assert.deepEqual(calls, [
     "getRef opencode/issue-4-informe",
     "getRef master",
+    "createCommit tree=tree-abc",
     "createRef opencode/issue-4-informe seeded",
     "getRef opencode/issue-4-informe",
     "createPull opencode/issue-4-informe draft=true",
@@ -770,6 +777,7 @@ test("a branch that exists but is empty is seeded before the pull request", asyn
       return { object: { sha: branch === "master" ? "base" : "empty" } }
     },
     compare: async () => ({ status: "identical", ahead_by: 0, behind_by: 0, files: [], commits: [] }),
+    getCommit: async () => ({ sha: "base", tree: { sha: "tree-base" } }),
     createCommit: async () => ({ sha: "seeded" }),
     updateRef: async (_ref: unknown, branch: string, sha: string) => {
       calls.push(`updateRef ${branch} ${sha}`)

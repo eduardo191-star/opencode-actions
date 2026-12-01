@@ -248,6 +248,20 @@ export class GitHub {
     return this.post<{ sha: string }>(`/repos/${ref.owner}/${ref.repo}/git/commits`, input)
   }
 
+  createBlob(ref: RepoRef, content: string, encoding: "base64" | "utf-8" = "utf-8") {
+    return this.post<{ sha: string }>(`/repos/${ref.owner}/${ref.repo}/git/blobs`, { content, encoding })
+  }
+
+  createTree(
+    ref: RepoRef,
+    input: {
+      base_tree?: string
+      tree: { path: string; mode?: string; type?: string; sha?: string; content?: string }[]
+    },
+  ) {
+    return this.post<{ sha: string }>(`/repos/${ref.owner}/${ref.repo}/git/trees`, input)
+  }
+
   getTree(ref: RepoRef, sha: string) {
     return this.get<{ sha: string }>(`/repos/${ref.owner}/${ref.repo}/git/trees/${sha}`)
   }
@@ -342,6 +356,12 @@ export interface Commit {
   commit: { message: string; author: { name: string; date: string } }
   files?: PullFile[]
   stats?: { additions: number; deletions: number; total: number }
+  /**
+   * The tree this commit snapshots, as GitHub returns it. The seed commit that
+   * starts a work branch needs exactly this field — passing the commit's own sha
+   * as the tree is what made every seed fail with "Tree SHA is not a tree object".
+   */
+  tree?: { sha: string }
 }
 
 export interface WorkflowRun {

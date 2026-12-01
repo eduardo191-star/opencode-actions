@@ -15,7 +15,7 @@
 
 import { compileConfig } from "./compile.js"
 import { bot as botLayer, feature, permission, type BotConfig } from "./config.js"
-import { assertBranchWrites, assertWorkflowWrites, collectWork, commitAll, git, push, state, withSkipCi } from "./git.js"
+import { assertBranchWrites, assertWorkflowWrites, collectWork, commitAll, git, push, PushRejected, pushViaApi, state, withSkipCi } from "./git.js"
 import type { GitHub, RepoRef } from "./github.js"
 
 export interface WorkBranch {
@@ -154,12 +154,18 @@ export async function implementIssue(ctx: {
   if (!current.dirty) {
     return { unchanged: true, branch, pr: existing ? existing.number : null, text: result.text }
   }
-  assertWorkflowWrites(config, current.changedFiles)
 
+  // Committed **before** it is validated. The old order refused the change first,
+  // which threw before anything was written anywhere: the agent's work existed
+  // only in a workspace the runner deletes, and the person saw nothing. A change
+  // that will be refused still deserves to exist on its branch, where the refusal
+  // can be read next to what was refused.
+  //
   // The commit message carries the issue, so a later run can find it again
   // without being told which issue the branch belongs to.
   const commit = await commitAll(ctx.workspace, `${result.resultJson?.commit_message ?? `feat: address #${options.issueNumber}`}\n\n${issueTrailer(options.issueNumber)}`, config)
   if (!commit) return { unchanged: true, branch }
+  assertWorkflowWrites(config, current.changedFiles)
 
   await ensureBranch(github, repo, branch, base, ctx.workspace, config)
 
@@ -241,18 +247,33 @@ async function ensureBranchExists(github: GitHub, repo: RepoRef, branch: string,
   // GitHub will not open a pull request whose head has no commits beyond the
   // base — "No commits between …" — and the whole point of preparing the branch
   // first is that the draft pull request exists while the agent works. The
-  // commit is empty (`tree` of the base), so it changes nothing to review and
-  // the first real commit sits on top of it.
-  const seeded = await github
-    .createCommit(repo, {
-      message: withSkipCi(
-        `chore: start work on ${branch}\n\n${issueTrailer(issueFromText(branch) ?? 0)}`.trim(),
-        botLayer(config).ci_on_bot_commits === true,
-      ),
-      tree: head.object.sha,
-      parents: [head.object.sha],
-    })
-    .catch(() => null)
+  // commit is empty, so it changes nothing to review and the first real commit
+  // sits on top of it.
+  //
+  // The `tree` is the **tree** of the base commit, not the commit itself: an
+  // earlier version passed the commit sha here, GitHub answered 422 "Tree SHA is
+  // not a tree object", the catch swallowed it, the branch stayed at the base and
+  // every pull request for it failed with "No commits between …". That is the bug
+  // behind "the bot cannot create pull requests".
+  const baseCommit = await github.getCommit(repo, head.object.sha).catch(() => null)
+  const baseTree = baseCommit?.tree?.sha
+  const seeded = baseTree
+    ? await github
+        .createCommit(repo, {
+          message: withSkipCi(
+            `chore: start work on ${branch}\n\n${issueTrailer(issueFromText(branch) ?? 0)}`.trim(),
+            botLayer(config).ci_on_bot_commits === true,
+          ),
+          tree: baseTree,
+          parents: [head.object.sha],
+        })
+        .catch((error: unknown) => {
+          // A failed seed is the reason no pull request can be opened, so it is
+          // said out loud rather than returned as null and lost.
+          console.error(`could not seed ${branch}: ${(error as Error)?.message ?? error}`)
+          return null
+        })
+    : null
 
   const sha = seeded?.sha ?? head.object.sha
   if (existing) {
@@ -366,7 +387,21 @@ export async function ensureBranch(
     await git(workspace, ["checkout", "-B", branch]).catch(() => null)
   }
 
-  await push(workspace, branch, config)
+  try {
+    await push(workspace, branch, config)
+  } catch (error) {
+    // A rejected push is not the end of the work: the commit is local, and the
+    // contents API can land what `git push` cannot — a workflow file, when the
+    // remote URL carries the checkout's token rather than the app's. Throwing here
+    // is how a finished change used to vanish when the runner was recycled.
+    if (!(error instanceof PushRejected)) throw error
+    const rescued = await pushViaApi(workspace, branch, github, repo, config)
+    if (!rescued) {
+      console.error(`push of ${branch} rejected and the API rescue could not land it: ${error.detail.split("\n")[0]}`)
+      throw error
+    }
+    console.log(`push of ${branch} was rejected; the commit landed through the API as ${rescued.sha.slice(0, 7)}`)
+  }
 }
 
 /**

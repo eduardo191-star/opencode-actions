@@ -1,12 +1,21 @@
 /**
- * One run, as it happened.
+ * Drawing a run: the part that has to be readable.
  *
- * The layout follows the terminal renderer deliberately: a reader who has looked
- * at a GitHub Actions log should recognise this page. What changes is that every
- * part is foldable, searchable and clickable, which a log is not.
+ * The rules come from the terminal renderer in `src/runner.ts`, which was written
+ * for the same job and learned the same lessons:
  *
- * Order matters and is preserved: the trace is a sequence, and a tool call shown
- * after the answer that cites it is a lie about how the run went.
+ *   - reasoning is shown, dimmed. It is the only record of *why* a tool was
+ *     called, and a run that failed without it is a mystery.
+ *   - a tool call is one line; its output is folded and truncated. A `grep` across
+ *     a monorepo is megabytes and pasting it buries the line that explains it.
+ *   - the answer is separated from the narration. Text between tool calls is the
+ *     model thinking out loud; text after the last one is what it concluded.
+ *   - the step summary carries tokens, cache and cost, because "which model is
+ *     worth it" is the question a person opens this page to answer.
+ *
+ * Sizing note: this is the page read on a phone while a run is going. Body text is
+ * 15px and monospace is 13px — the first version used 12px throughout and was
+ * unreadable at arm's length.
  */
 
 import { useMemo, useState } from "react"
@@ -22,6 +31,7 @@ export function Trace({ events, running }: { events: StoredTraceEvent[]; running
   // output blocks is a different tool.
   const [showReasoning, setShowReasoning] = useState(true)
   const [showOutput, setShowOutput] = useState(true)
+  const [showAnswer, setShowAnswer] = useState(true)
 
   const visible = entries.filter((entry) => {
     if (entry.kind === "reasoning" && !showReasoning) return false
@@ -30,45 +40,54 @@ export function Trace({ events, running }: { events: StoredTraceEvent[]; running
   })
 
   return (
-    <div className="flex flex-col gap-1">
-      <div className="mb-2 flex flex-wrap items-center gap-3 text-xs text-ink-faint">
-        <label className="flex cursor-pointer select-none items-center gap-1.5">
-          <input type="checkbox" checked={showReasoning} onChange={(event) => setShowReasoning(event.target.checked)} className="accent-[var(--color-accent)]" />
-          reasoning
-        </label>
-        <label className="flex cursor-pointer select-none items-center gap-1.5">
-          <input type="checkbox" checked={showOutput} onChange={(event) => setShowOutput(event.target.checked)} className="accent-[var(--color-accent)]" />
-          tool output
-        </label>
-        <span className="ml-auto font-mono">
+    <div className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-line bg-surface-raised px-3 py-2.5">
+        <Toggle checked={showReasoning} onChange={setShowReasoning} label="Reasoning" />
+        <Toggle checked={showOutput} onChange={setShowOutput} label="Tool output" />
+        <Toggle checked={showAnswer} onChange={setShowAnswer} label="Answer" />
+        <span className="ml-auto font-mono text-xs text-ink-faint">
           {entries.length} events · {entries.filter((entry) => entry.kind === "tool").length} tools
         </span>
       </div>
 
-      {visible.length === 0 && !running && <p className="py-8 text-center text-sm text-ink-faint">This run recorded no events.</p>}
+      {visible.length === 0 && !running && <p className="py-10 text-center text-sm text-ink-faint">This run recorded no events.</p>}
 
-      <ol className="flex flex-col">
+      <ol className="flex flex-col gap-0.5">
         {visible.map((entry) => (
           <Entry key={entry.key} entry={entry} />
         ))}
       </ol>
 
       {running && (
-        <div className="flex items-center gap-2 py-3 text-xs text-live">
+        <div className="flex items-center gap-2 py-3 text-sm text-live">
           <span className="h-1.5 w-1.5 rounded-full bg-live live-dot" aria-hidden="true" />
           waiting for the next events…
         </div>
       )}
 
-      {answer && (
-        <section className="mt-4 rounded-lg border border-line bg-surface-raised p-4">
-          <h3 className="mb-2 text-[10px] uppercase tracking-wider text-ink-faint">Answer</h3>
+      {answer && showAnswer && (
+        <section className="mt-3 rounded-xl border border-accent/25 bg-accent-soft/40 p-4">
+          <h3 className="mb-2 text-xs font-medium uppercase tracking-wide text-accent">Answer</h3>
           {/* Selectable and copyable, because the answer is usually what someone
               came to read. */}
-          <div className="whitespace-pre-wrap text-sm leading-relaxed text-ink">{answer}</div>
+          <div className="break-anywhere whitespace-pre-wrap text-[15px] leading-relaxed text-ink">{answer}</div>
         </section>
       )}
     </div>
+  )
+}
+
+function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (value: boolean) => void; label: string }) {
+  return (
+    <label className="flex cursor-pointer select-none items-center gap-2 text-sm text-ink-dim">
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={(event) => onChange(event.target.checked)}
+        className="h-4 w-4 rounded border-line accent-[var(--color-accent)]"
+      />
+      {label}
+    </label>
   )
 }
 
@@ -78,11 +97,11 @@ function Entry({ entry }: { entry: TimelineEntry }) {
       return <StepLine entry={entry} />
     case "reasoning":
       return (
-        <li className="flex gap-3 py-1">
-          <span className="w-4 shrink-0 text-center text-xs text-ink-faint" aria-hidden="true">
+        <li className="flex gap-3 py-1.5">
+          <span className="w-4 shrink-0 pt-1 text-center text-sm text-ink-faint" aria-hidden="true">
             💭
           </span>
-          <p className="reasoning text-sm">{entry.text}</p>
+          <p className="reasoning min-w-0 text-[15px]">{entry.text}</p>
         </li>
       )
     case "text":
@@ -90,29 +109,31 @@ function Entry({ entry }: { entry: TimelineEntry }) {
       // differs, and the answer is repeated at the bottom where it can be read
       // whole.
       return (
-        <li className="flex gap-3 py-1">
+        <li className="flex gap-3 py-1.5">
           <span className="w-4 shrink-0" aria-hidden="true" />
-          <p className={`whitespace-pre-wrap text-sm leading-relaxed ${entry.isAnswer ? "text-ink" : "text-ink-dim"}`}>{entry.text}</p>
+          <p className={`break-anywhere whitespace-pre-wrap text-[15px] leading-relaxed ${entry.isAnswer ? "text-ink" : "text-ink-dim"}`}>
+            {entry.text}
+          </p>
         </li>
       )
     case "tool":
       return <ToolLine entry={entry} />
     case "note":
       return (
-        <li className="flex gap-3 py-1">
-          <span className="w-4 shrink-0 text-center text-xs text-ink-faint" aria-hidden="true">
+        <li className="flex gap-3 py-1.5">
+          <span className="w-4 shrink-0 pt-0.5 text-center text-sm text-ink-faint" aria-hidden="true">
             ·
           </span>
-          <p className="whitespace-pre-wrap text-xs text-ink-faint">{entry.text}</p>
+          <p className="break-anywhere whitespace-pre-wrap text-sm text-ink-faint">{entry.text}</p>
         </li>
       )
     case "error":
       return (
-        <li className="my-1 flex gap-3 rounded-md border border-bad/30 bg-bad/5 px-3 py-2">
-          <span className="w-4 shrink-0 text-center text-xs text-bad" aria-hidden="true">
+        <li className="my-1.5 flex gap-3 rounded-lg border border-bad/30 bg-bad/10 px-3 py-2.5">
+          <span className="w-4 shrink-0 text-center text-bad" aria-hidden="true">
             ✗
           </span>
-          <p className="whitespace-pre-wrap text-sm text-bad">{entry.text}</p>
+          <p className="break-anywhere whitespace-pre-wrap text-sm text-bad">{entry.text}</p>
         </li>
       )
   }
@@ -131,10 +152,10 @@ function StepLine({ entry }: { entry: TimelineEntry }) {
   ].filter(Boolean)
 
   return (
-    <li className="mt-3 flex flex-wrap items-baseline gap-x-3 gap-y-1 border-t border-line/60 pt-2 first:mt-0 first:border-0">
-      <span className="font-mono text-xs text-ink-dim">┌ {entry.agent ?? "agent"}</span>
-      {entry.model && <span className="font-mono text-xs text-ink-faint">{entry.model}</span>}
-      {parts.length > 0 && <span className="ml-auto font-mono text-[11px] text-ink-faint">{parts.join(" · ")}</span>}
+    <li className="mt-4 flex flex-wrap items-baseline gap-x-3 gap-y-1 border-t border-line pt-3 first:mt-0 first:border-0 first:pt-0">
+      <span className="break-anywhere font-mono text-[13px] text-ink-dim">┌ {entry.agent ?? "agent"}</span>
+      {entry.model && <span className="break-anywhere font-mono text-[13px] text-ink-faint">{entry.model}</span>}
+      {parts.length > 0 && <span className="ml-auto font-mono text-xs text-ink-faint">{parts.join(" · ")}</span>}
     </li>
   )
 }
@@ -159,26 +180,32 @@ function ToolLine({ entry }: { entry: TimelineEntry }) {
       <button
         type="button"
         onClick={() => hasOutput && setOpen((value) => !value)}
-        className={`flex w-full items-baseline gap-2 rounded px-1 py-1 text-left ${hasOutput ? "hover:bg-surface-raised" : "cursor-default"}`}
+        className={`flex w-full items-start gap-2.5 rounded-lg px-1.5 py-2 text-left transition-colors ${
+          hasOutput ? "hover:bg-surface-raised" : "cursor-default"
+        }`}
         aria-expanded={hasOutput ? open : undefined}
       >
-        <span className={`w-4 shrink-0 text-center text-xs ${failed ? "text-bad" : "text-accent"}`} aria-hidden="true">
+        <span className={`w-4 shrink-0 pt-0.5 text-center text-sm ${failed ? "text-bad" : "text-accent"}`} aria-hidden="true">
           {view.icon}
         </span>
-        <span className="text-sm font-medium text-ink">{view.title}</span>
-        {view.detail && <span className="truncate font-mono text-xs text-ink-faint">{view.detail}</span>}
-        {failed && <span className="ml-auto text-[10px] uppercase tracking-wider text-bad">failed</span>}
-        {hasOutput && !failed && (
-          <span className="ml-auto font-mono text-[10px] text-ink-faint" aria-hidden="true">
+        <span className="min-w-0 flex-1">
+          <span className="flex flex-wrap items-baseline gap-x-2">
+            <span className="text-[15px] font-medium text-ink">{view.title}</span>
+            {failed && <span className="text-xs font-medium uppercase tracking-wide text-bad">failed</span>}
+          </span>
+          {view.detail && <span className="break-anywhere mt-0.5 block font-mono text-[13px] text-ink-faint">{view.detail}</span>}
+        </span>
+        {hasOutput && (
+          <span className="shrink-0 pt-1 font-mono text-xs text-ink-faint" aria-hidden="true">
             {open ? "▾" : "▸"}
           </span>
         )}
       </button>
 
       {open && (
-        <div className="ml-6 mt-1 rounded-md border border-line/60 bg-surface-sunken">
+        <div className="mb-2 ml-6 overflow-hidden rounded-lg border border-line bg-surface-sunken">
           {entry.outputError && (
-            <pre className="tool-output border-b border-line/60 px-3 py-2 font-mono text-xs text-bad">{entry.outputError}</pre>
+            <pre className="tool-output border-b border-line px-3 py-2.5 font-mono text-[13px] text-bad">{entry.outputError}</pre>
           )}
           {entry.output && <Output text={entry.output} />}
         </div>
@@ -198,9 +225,13 @@ function Output({ text }: { text: string }) {
 
   return (
     <div>
-      <pre className="tool-output max-h-[28rem] overflow-auto px-3 py-2 font-mono text-xs text-ink-dim">{shown.join("\n")}</pre>
+      <pre className="tool-output max-h-80 overflow-auto px-3 py-2.5 font-mono text-[13px] leading-relaxed text-ink-dim">{shown.join("\n")}</pre>
       {truncated && (
-        <button type="button" onClick={() => setFull((value) => !value)} className="w-full border-t border-line/60 px-3 py-1 text-left text-[11px] text-ink-faint hover:text-ink">
+        <button
+          type="button"
+          onClick={() => setFull((value) => !value)}
+          className="w-full border-t border-line px-3 py-2 text-left text-xs text-ink-faint transition-colors hover:text-ink"
+        >
           {full ? "show less" : `show all ${lines.length} lines`}
         </button>
       )}
