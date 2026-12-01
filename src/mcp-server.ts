@@ -196,13 +196,24 @@ const TOOLS: Tool[] = [
     },
     async handler(args, { github, repo, config }) {
       deny(config, "manage_pull_requests")
+      // A pull request into the default branch is the bot's own flow (`/bot
+      // merge`), not something an agent opens on its own: the merge gate is the
+      // owner's decision, and an agent-side PR could carry work straight into
+      // `main` with no review at all.
+      const base = String(args.base ?? "")
+      const isProtected = (bot(config).protected_branches ?? ["main", "master"]).some((pattern) =>
+        new RegExp(`^${pattern.replace(/\*/g, ".*")}$`).test(base),
+      )
+      if (isProtected && base === (bot(config).base_branch ?? "main")) {
+        throw new Error(`Refusing to open a pull request into "${base}": the bot opens work pull requests against the issue's base; merging is the maintainer's call`)
+      }
       const pull = await github.createPull(repo, args as any)
       return { number: pull.number, url: pull.html_url }
     },
   },
   {
     name: "github_merge_pull_request",
-    description: "Merge a pull request. Requires merge permission; protected bases need merge_protected.",
+    description: "Merge a pull request. Maintainer-only: refuse it from agent tasks; merging happens through /bot merge.",
     inputSchema: {
       type: "object",
       properties: {
@@ -212,11 +223,11 @@ const TOOLS: Tool[] = [
       required: ["number"],
     },
     async handler({ number, method }, { github, repo, config }) {
-      const pull = await github.getPull(repo, number)
-      const isProtected = (bot(config).protected_branches ?? []).some((pattern) => new RegExp(`^${pattern.replace(/\*/g, ".*")}$`).test(pull.base.ref))
-      const gate = isProtected ? permission(config, "merge_protected") : permission(config, "merge_pull_requests")
-      if (gate !== "allow") throw new Error(`Merge denied: set bot.permissions.${isProtected ? "merge_protected" : "merge_pull_requests"} to "allow"`)
-      return github.mergePull(repo, number, { merge_method: method ?? "squash" })
+      // Refuse before anything else: a merge is the maintainer's explicit
+      // `/bot merge`, never a step an agent takes on its own to land work. The
+      // command path keeps its own gate and its own comment; from the tools it
+      // is always refused, whatever the permission says.
+      throw new Error("Merging is a maintainer command (/bot merge), not an agent step. Ask for it in a comment instead.")
     },
   },
   {
