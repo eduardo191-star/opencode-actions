@@ -1506,7 +1506,7 @@ export async function dispatch(ctx: Context, event: EventName, payload: any, tri
         // decision the default is to implement, which is the Copilot flow.
         const mode = triage?.intent === "answer" ? "answer" : triage?.intent === "triage" ? "triage" : "implement"
         // The body may name a model, the same way a comment can. Writing
-        // `@free-pi/deepseek-v4.1-flash#max` in the issue is simpler than
+        // `@free-pi/glm-5.3-flash#max` in the issue is simpler than
         // opening a comment just to say which model should answer.
         const overrides = parseOverrides(String(payload.issue?.body ?? ""))
         return handleIssue(ctx, payload.issue.number, mode, { overrides })

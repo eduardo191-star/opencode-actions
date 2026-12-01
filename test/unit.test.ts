@@ -644,8 +644,8 @@ test("a nonsense reasoning level is not accepted", () => {
 })
 
 test("an override resolves against the configured model", () => {
-  const configured = "free-pi/deepseek-v4.1-flash#max"
-  assert.equal(resolveModel(configured, parseOverrides("/bot review --reasoning low")), "free-pi/deepseek-v4.1-flash#low")
+  const configured = "free-pi/glm-5.3-flash#max"
+  assert.equal(resolveModel(configured, parseOverrides("/bot review --reasoning low")), "free-pi/glm-5.3-flash#low")
   assert.equal(resolveModel(configured, parseOverrides("/bot review @x/y")), "x/y#max")
   assert.equal(resolveModel(configured, parseOverrides("/bot review")), configured)
 })
@@ -874,10 +874,10 @@ test("a mention asking for a change in Spanish implements it", async () => {
 // is decoration: the same comment, two different answers, no way to explain it.
 test("a model named in the message reaches the run", async () => {
   const { parseOverrides, resolveModel } = await import("../dist/overrides.js")
-  const configured = "free-pi/deepseek-v4.1-flash#max"
+  const configured = "free-pi/glm-5.3-flash#max"
 
   assert.equal(resolveModel(configured, parseOverrides("@bot revisa @free-pi/other#low")), "free-pi/other#low")
-  assert.equal(resolveModel(configured, parseOverrides("@bot revisa --reasoning low")), "free-pi/deepseek-v4.1-flash#low")
+  assert.equal(resolveModel(configured, parseOverrides("@bot revisa --reasoning low")), "free-pi/glm-5.3-flash#low")
   assert.equal(resolveModel(configured, parseOverrides("@bot revisa --model free-pi/x")), "free-pi/x#max")
 
   // The token leaves the text so the prompt does not explain itself.
