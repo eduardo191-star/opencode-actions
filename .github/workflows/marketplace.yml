@@ -31,6 +31,9 @@ jobs:
       major: ${{ steps.major.outputs.value }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The alias check needs the tags, not just the checked-out commit.
+          fetch-depth: 0
 
       - uses: actions/setup-node@v4
         with:
@@ -88,6 +91,28 @@ jobs:
           fi
           echo "tag ${{ steps.major.outputs.value }} exists"
 
+      - name: The major tag points at the newest release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          MAJOR="${{ steps.major.outputs.value }}"
+          LATEST=$(gh api "repos/${{ github.repository }}/releases/latest" --jq .tag_name)
+          ALIAS_SHA=$(git rev-parse "${MAJOR}^{commit}")
+          LATEST_SHA=$(git rev-parse "${LATEST}^{commit}")
+          echo "| tag | commit |"
+          echo "|---|---|"
+          echo "| $MAJOR | $ALIAS_SHA |"
+          echo "| $LATEST | $LATEST_SHA |"
+          # A stale alias is invisible until someone reads @v0 and runs code
+          # from an older release. Release moves it; this catches a run where
+          # that push did not happen.
+          if [ "$ALIAS_SHA" != "$LATEST_SHA" ]; then
+            echo "::error::$MAJOR points at $ALIAS_SHA, not at the newest release $LATEST ($LATEST_SHA). @$MAJOR would run old code."
+            exit 1
+          fi
+          echo "::notice::$MAJOR points at $LATEST"
+
   track:
     name: Report the listing state
     needs: verify
@@ -120,7 +145,10 @@ jobs:
           MAJOR: ${{ needs.verify.outputs.major }}
         run: |
           set -euo pipefail
-          TITLE="Publish ${MAJOR} to the GitHub Marketplace"
+          # There is no release for the bare major tag; the checkbox belongs to
+          # a concrete release. Naming it removes the guesswork.
+          RELEASE=$(gh api "repos/${{ github.repository }}/releases/latest" --jq .tag_name)
+          TITLE="Publish ${MAJOR} (${RELEASE}) to the GitHub Marketplace"
 
           BODY=$(cat <<'EOF'
           GitHub exposes no API for the Marketplace checkbox, so this step is manual
@@ -128,7 +156,7 @@ jobs:
 
           **Where:** <https://github.com/${{ github.repository }}/releases>
 
-          1. Open the release for MAJOR_PLACEHOLDER (or draft one for that tag).
+          1. Open the release RELEASE_PLACEHOLDER (the newest one).
           2. Click **Edit**.
           3. Tick **Publish this Action to the GitHub Marketplace**.
              If it is disabled, accept the Marketplace Developer Agreement first.
@@ -143,6 +171,7 @@ jobs:
           )
 
           BODY="${BODY//MAJOR_PLACEHOLDER/$MAJOR}"
+          BODY="${BODY//RELEASE_PLACEHOLDER/$RELEASE}"
 
           EXISTING=$(gh issue list --repo "${{ github.repository }}" --state open \
             --search "in:title \"$TITLE\"" --json number --jq '.[0].number // empty')
@@ -170,6 +199,7 @@ jobs:
           | Public repository | pass |
           | Single root action.yml | pass |
           | Major tag exists | pass |
+          | Major tag is the newest release | pass |
           | Listed on Marketplace | ${{ steps.listing.outputs.listed }} |
 
           Listing page: <https://github.com/marketplace/actions/${{ github.event.repository.name }}>

@@ -26,6 +26,37 @@ export class GitHubError extends Error {
   }
 }
 
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/**
+ * Retry a read that failed at the transport or gateway layer.
+ *
+ * The installer walks every repository in one run, and a single transient
+ * "fetch failed" used to mark that repository as failed and fail the job even
+ * though nothing was wrong with it. Reads are safe to replay; writes are not,
+ * because the first attempt may already have been applied, so only GET is
+ * retried.
+ */
+async function fetchWithRetry(url: string, init: RequestInit, method: string): Promise<Response> {
+  const attempts = method === "GET" ? 3 : 1
+  let lastError: unknown
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      const response = await fetch(url, init)
+      if (method === "GET" && [502, 503, 504].includes(response.status) && attempt < attempts) {
+        await sleep(attempt * 500)
+        continue
+      }
+      return response
+    } catch (error) {
+      lastError = error
+      if (attempt === attempts) throw error
+      await sleep(attempt * 500)
+    }
+  }
+  throw lastError
+}
+
 export class GitHub {
   readonly apiUrl: string
   private readonly token: string
@@ -52,11 +83,11 @@ export class GitHub {
       ...init.headers,
     }
     if (body !== undefined) headers["content-type"] = "application/json"
-    const response = await fetch(url, {
+    const response = await fetchWithRetry(url, {
       method,
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
-    })
+    }, method)
     const text = await response.text()
     if (!response.ok) throw new GitHubError(response.status, method, url, text)
     if (init.raw) return text as unknown as T
