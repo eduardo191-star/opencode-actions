@@ -160,14 +160,27 @@ async function main() {
       let skipped = 0
       let removed: string[] = []
       for (const workflow of workflows) {
-        const existing = await github.getFile(ref, workflow.path).catch(() => null)
+        let path = workflow.path
+        let existing = await github.getFile(ref, path).catch(() => null)
+
+        // A repository may already have a workflow with our filename that is
+        // not ours (upstream ships one named `opencode.yml`). Overwriting it
+        // would delete someone else's CI, and skipping the event would leave
+        // the bot half-installed, so install under the next free name instead.
         if (existing && !existing.content.includes(MARKER)) {
-          skipped++
-          console.error(`  ! ${workflow.path} exists and is not ours; leaving it alone`)
-          continue
+          const alternative = await freeWorkflowPath(github, ref, path)
+          if (!alternative) {
+            skipped++
+            console.error(`  ! ${path} exists and is not ours, and no free alternative was found; leaving it alone`)
+            continue
+          }
+          console.error(`  · ${path} belongs to someone else; using ${alternative}`)
+          path = alternative
+          existing = await github.getFile(ref, path).catch(() => null)
         }
+
         if (!options.force && existing && existing.content.trim() === workflow.content.trim()) continue
-        await putFile(github, ref, workflow.path, workflow.content, `chore(install): add ${workflow.path.split("/").pop()}`, found.repo.defaultBranch, existing?.sha)
+        await putFile(github, ref, path, workflow.content, `chore(install): add ${path.split("/").pop()}`, found.repo.defaultBranch, existing?.sha)
         written++
       }
 
@@ -292,6 +305,26 @@ async function listRepos(github: GitHub, options: InstallOptions) {
       return true
     })
     .map((repo) => ({ owner: repo.owner, repo: repo.repo }))
+}
+
+/**
+ * The first free filename for a bot workflow, e.g. `opencode-bot.yml` then
+ * `opencode-bot-2.yml`, or the existing file when it is already ours.
+ */
+async function freeWorkflowPath(
+  github: GitHub,
+  ref: { owner: string; repo: string },
+  path: string,
+): Promise<string | null> {
+  const match = path.match(/^(.*?)(\.ya?ml)$/)
+  if (!match) return null
+  const [, base, extension] = match
+  for (let index = 1; index <= 10; index++) {
+    const candidate = `${base}-bot${index === 1 ? "" : `-${index}`}${extension}`
+    const existing = await github.getFile(ref, candidate).catch(() => null)
+    if (!existing || existing.content.includes(MARKER)) return candidate
+  }
+  return null
 }
 
 function skipReason(found: Awaited<ReturnType<typeof detect>>, options: InstallOptions): string | null {
