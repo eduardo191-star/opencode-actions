@@ -101,13 +101,16 @@ jobs:
           set -euo pipefail
           # `npm view` reads a local cache and missed a version published moments
           # earlier, which made a real publish collide with itself. The registry
-          # document is the only source of truth.
+          # document is the only source of truth; the query string keeps the CDN
+          # from serving a cached packument. A version npm accepted seconds ago
+          # can still be invisible here while it is processed ("staged"), so the
+          # publish step below also treats npm's E409 as "already published".
           NAME=$(node -p "require('./package.json').name")
           VERSION="${{ steps.version.outputs.value }}"
           ENCODED=$(node -p "encodeURIComponent(process.argv[1])" "$NAME")
 
           PRESENT=$(curl -fsS -H 'Cache-Control: no-cache' \
-            "https://registry.npmjs.org/${ENCODED}" |
+            "https://registry.npmjs.org/${ENCODED}?cb=$(date +%s%N)" |
             node -e '
               let data = "";
               process.stdin.on("data", (chunk) => (data += chunk));
@@ -130,6 +133,7 @@ jobs:
           fi
 
       - name: Publish to npm
+        id: publish
         if: steps.exists.outputs.already == 'false'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -141,7 +145,20 @@ jobs:
             pkg.version = "${{ steps.version.outputs.value }}";
             fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
           '
-          npm publish --access public --tag "${{ inputs.npm_tag || 'latest' }}"
+          # The existence check above cannot see a version that npm accepted
+          # moments ago but is still processing: the registry answers E409
+          # "previously staged" until the packument catches up. That rejection
+          # means the version is already on npm — the exact state this workflow
+          # wants — so it is recorded and not treated as a failure. Every other
+          # publish error still fails the step.
+          if ! npm publish --access public --tag "${{ inputs.npm_tag || 'latest' }}" 2>&1 | tee /tmp/publish.log; then
+            if grep -qE 'E409|previously (staged|published)' /tmp/publish.log; then
+              echo "duplicate=true" >> "$GITHUB_OUTPUT"
+              echo "::notice::npm rejected the publish: this version is already on the registry (staged by a concurrent run); nothing left to do"
+            else
+              exit 1
+            fi
+          fi
 
       - name: Pack for the release assets
         run: npm pack
@@ -187,7 +204,7 @@ jobs:
           | | |
           |---|---|
           | npm | \`@eduardo191labs/opencode-actions@${{ steps.version.outputs.value }}\` |
-          | already published | ${{ steps.exists.outputs.already }} |
+          | already published | ${{ (steps.exists.outputs.already == 'true' || steps.publish.outputs.duplicate == 'true') && 'true' || 'false' }} |
           | tag | \`v${{ steps.version.outputs.value }}\` |
           | major | \`v${{ steps.version.outputs.value }}\` |
           EOF
