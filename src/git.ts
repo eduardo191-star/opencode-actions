@@ -334,12 +334,24 @@ export async function commitAll(cwd: string, message: string, config: BotConfig)
 /**
  * Push with the token embedded in the remote URL. Actions exposes the token
  * through an env var so it never lands in the process list.
+ *
+ * The checkout's own credential has to be neutralised first:
+ * `actions/checkout` with `persist-credentials` writes an
+ * `http.https://github.com/.extraheader` into the local git config carrying the
+ * **workflow** token, and that Authorization header wins over the token in the
+ * URL. The push then runs as the workflow token, which can never touch
+ * `.github/workflows/` no matter what the app is granted — the exact "the bot
+ * refuses to push workflow files" report. Unsetting it makes the URL token (the
+ * app installation token) the only credential git has.
  */
 export async function push(cwd: string, branch: string, config: BotConfig, options: { force?: boolean } = {}) {
   assertBranchWrites(config, branch)
   if (options.force && permission(config, "force_push") !== "allow") {
     throw new PermissionError(`Refusing to force-push: set bot.permissions.force_push to "allow".`)
   }
+  // `persist-credentials` is off where we generate the workflow, but a workflow
+  // from another source may still have it on; unsetting is harmless when absent.
+  await git(cwd, ["config", "--unset-all", "http.https://github.com/.extraheader"]).catch(() => null)
   const token = process.env.GITHUB_TOKEN
   const repo = process.env.GITHUB_REPOSITORY
   if (!token || !repo) throw new Error("GITHUB_TOKEN and GITHUB_REPOSITORY are required to push")
@@ -438,9 +450,19 @@ export async function pushViaApi(
   const sha = head.stdout.trim()
   if (!/^[0-9a-f]{40}$/.test(sha)) return null
 
-  // The commit's own parent, so the API commit sits where git would have put it.
-  const parent = (await git(cwd, ["rev-parse", "HEAD~1"]).catch(() => ({ stdout: "", code: 1 }))).stdout.trim()
-  if (!/^[0-9a-f]{40}$/.test(parent)) return null
+  // The commit's own parent. `HEAD~1` needs the parent object locally, and the
+  // branch is often fetched `--depth 1`, which makes it unreadable — the rescue
+  // then returned `null` and the run threw the whole change away. Reading the
+  // parent from the commit header instead works on any depth: `rev-list
+  // --parents -1 HEAD` names the commit and its parents from the objects git
+  // already has, and the header carries the parent sha even when the object
+  // itself is not present.
+  const parentsLine = (await git(cwd, ["rev-list", "--parents", "-n", "1", "HEAD"]).catch(() => ({ stdout: "", code: 1 }))).stdout.trim()
+  const parent = parentsLine.split(" ")[1] ?? ""
+  if (!/^[0-9a-f]{40}$/.test(parent)) {
+    console.error(`pushViaApi: cannot determine the parent of ${sha.slice(0, 7)}; the rescue needs it to place the commit`)
+    return null
+  }
 
   // Every file the commit changed, as blobs.
   const changed = (await git(cwd, ["diff-tree", "--no-commit-id", "--name-only", "-r", sha])).stdout.split("\n").filter(Boolean)

@@ -286,7 +286,16 @@ async function ensureBranchExists(github: GitHub, repo: RepoRef, branch: string,
   const sha = seeded?.sha ?? head.object.sha
   if (existing) {
     // Move the empty branch onto the seeded commit rather than recreating it.
-    const moved = await github.updateRef(repo, branch, sha).catch(() => null)
+    // A silent `null` here is how a branch stayed at the base with the seed
+    // already created: the PR then answered "No commits between …" and nobody
+    // could see why. One retry covers the momentary race; after that the error
+    // is said out loud and surfaced, because the PR cannot open without it.
+    let moved = await github.updateRef(repo, branch, sha).catch(() => null)
+    if (!moved) {
+      await new Promise((resolve) => setTimeout(resolve, 1500))
+      moved = await github.updateRef(repo, branch, sha).catch(() => null)
+    }
+    if (!moved) console.error(`could not move ${branch} onto the seed commit ${sha.slice(0, 7)}; pull requests for it will report "No commits between ${base} and ${branch}"`)
     return moved ? sha : null
   }
   const made = await github.createRef(repo, branch, sha).catch(() => null)
