@@ -720,6 +720,29 @@ export async function handleComment(
   const issue = await github.getIssue(repo, input.issueNumber)
   const writes = WRITING_COMMANDS.has(invocation.command)
   const mode: TaskMode = "commands"
+
+  // A command that writes needs to edit the working branch, not the default
+  // branch the runner checked out. `prepareWork` creates (or finds) the issue's
+  // branch up front and the workspace is switched onto it, so the agent's edits
+  // land on the branch that will carry them — not on `main`, from where
+  // `ensureBranch` would have to rescue them with a rebase after the fact.
+  let prepared: PreparedWork | undefined
+  if (writes && input.kind !== "pull_request" && permission(config, "push_pr_branch") === "allow") {
+    const work = await prepareWork(ctx, {
+      issueNumber: input.issueNumber,
+      title: issue.title,
+      body: issue.body ?? "",
+      requestId: input.issueNumber,
+    }).catch((error: any) => {
+      ctx.log(`could not prepare the work branch: ${String(error?.message ?? error).slice(0, 200)}`)
+      return null
+    })
+    if (work && !("rejected" in work)) {
+      prepared = work
+      await git(ctx.workspace, ["fetch", "origin", work.branch, "--depth", "1"]).catch(() => null)
+      await git(ctx.workspace, ["checkout", "-B", work.branch, "FETCH_HEAD"]).catch(() => null)
+    }
+  }
   // A command that only explains must not be able to edit: its output is a
   // comment, so anything it wrote to the tree would be discarded when the job
   // ended — after the model had spent the tokens to produce it.
@@ -732,14 +755,18 @@ export async function handleComment(
     target: input.kind === "pull_request" ? `pull request #${input.issueNumber}` : `issue #${input.issueNumber}`,
     actor: input.actor,
     body: overrides.text,
-    context: `${issue.title}\n\n${issue.body ?? ""}\n\nFiles: ${(await listRootFiles(ctx)).slice(0, 200).join(", ")}`,
+    context:
+      `${issue.title}\n\n${issue.body ?? ""}\n\nFiles: ${(await listRootFiles(ctx)).slice(0, 200).join(", ")}` +
+      (prepared ? `\n\nWorking branch: \`${prepared.branch}\` (base \`${prepared.base}\`), already checked out.` : ""),
   })
 
   const result = await runWithPrompt(ctx, mode, prompt, compiled.content, overrides)
 
   // Commit before commenting: the comment is the receipt for the work, and a
   // receipt that arrives before the commit can describe a push that then fails.
-  const pushed = writes ? await commitCommandWork(ctx, input, invocation.command, spoken(result), result.startSha) : null
+  const pushed = writes
+    ? await commitCommandWork(ctx, input, invocation.command, spoken(result), result.startSha, prepared)
+    : null
   // A structured reply when the run's JSON has the parts, and the plain text
   // otherwise: a wall of prose from a long run reads as noise, sections read as
   // an answer.
@@ -797,9 +824,28 @@ async function commitCommandWork(
   command: string,
   summary: string,
   startSha?: string,
+  preparedWork?: PreparedWork,
 ): Promise<{ commit?: string; branch?: string; pr?: number; files?: { filename: string; additions: number; deletions: number; status: string }[] } | null> {
   const { github, repo, config } = ctx
   if (permission(config, "push_pr_branch") !== "allow") return null
+
+  // Guard: the agent must still be on the branch this pass prepared (or, for a
+  // pull request, the branch under review). If it checked another branch out
+  // despite the prompt, committing here would push one task's work onto
+  // another's branch — or onto the default branch.
+  const on = await git(ctx.workspace, ["rev-parse", "--abbrev-ref", "HEAD"]).then((r) => r.stdout.trim()).catch(() => "")
+  const expected = preparedWork?.branch ?? null
+  if (expected && on && on !== expected && on !== "HEAD") {
+    ctx.log(`${command}: the agent left the working branch (on ${on}, expected ${expected}); switching back before committing`)
+    await git(ctx.workspace, ["checkout", "-B", expected, "FETCH_HEAD"]).catch(async () => {
+      await git(ctx.workspace, ["checkout", expected]).catch(() => null)
+    })
+  }
+  const onBranch = expected ? (await git(ctx.workspace, ["rev-parse", "--abbrev-ref", "HEAD"]).then((r) => r.stdout.trim()).catch(() => "")) : on
+  if (expected && onBranch !== expected) {
+    ctx.log(`${command}: refusing to commit on ${onBranch}; the work belongs on ${expected}`)
+    return null
+  }
 
   // The base is the branch the run started on, so whatever the agent committed
   // on top of it is collected rather than mistaken for "nothing changed".
@@ -855,12 +901,14 @@ async function commitCommandWork(
   }
 
   const issue = await github.getIssue(repo, input.issueNumber)
-  const prepared = await prepareWork(ctx, {
+  // The branch was already prepared before the run; reusing it keeps the agent's
+  // edits and the commit on the same branch without a second prepare.
+  const prepared = preparedWork ?? (await prepareWork(ctx, {
     issueNumber: input.issueNumber,
     title: issue.title,
     body: issue.body ?? "",
     requestId: input.issueNumber,
-  }).catch(() => null)
+  }).catch(() => null))
   if (!prepared || "rejected" in prepared) return null
 
   // Committed before it is validated: see the pull-request path above.

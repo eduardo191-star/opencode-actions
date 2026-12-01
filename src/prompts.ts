@@ -15,6 +15,14 @@ Operating rules:
   files you changed and commits them itself, with a message it writes. A commit of
   your own leaves the tree clean, and the bot then finds nothing to push and the
   work is lost.
+- Stay on the branch the checkout is on. Never \`git checkout\`, \`git switch\`,
+  \`git merge\`, \`git rebase\` or \`git pull\`: the bot has already checked out the
+  working branch for this task, and moving HEAD merges one line of work into
+  another or into the default branch. Every branch operation belongs to the bot.
+- Never target the default branch (\`main\`, \`master\`) or another task's branch with
+  a push, a merge or a pull request, through git or through a GitHub tool. The
+  only branch that receives this task's work is the working branch named in the
+  prompt; the bot pushes there itself.
 - Keep the change small and focused. Do not modify files unrelated to the task.
 - Do not modify files unrelated to the task.
 - Never print secrets or the contents of token-like environment variables.
