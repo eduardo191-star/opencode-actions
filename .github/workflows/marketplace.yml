@@ -127,7 +127,11 @@ jobs:
         run: |
           set -euo pipefail
           # The Marketplace page is public HTML; 200 means the listing exists.
-          SLUG=$(node -p "require('./package.json').name.split('/').pop()")
+          # The slug belongs to `name` in action.yml, not to the repository or
+          # package name — scripts/marketplace-slug.js explains why the
+          # difference matters.
+          SLUG=$(node scripts/marketplace-slug.js)
+          echo "slug=$SLUG" >> "$GITHUB_OUTPUT"
           CODE=$(curl -s -o /dev/null -w "%{http_code}" \
             -L "https://github.com/marketplace/actions/${SLUG}")
           if [ "$CODE" = "200" ]; then
@@ -202,5 +206,5 @@ jobs:
           | Major tag is the newest release | pass |
           | Listed on Marketplace | ${{ steps.listing.outputs.listed }} |
 
-          Listing page: <https://github.com/marketplace/actions/${{ github.event.repository.name }}>
+          Listing page: <https://github.com/marketplace/actions/${{ steps.listing.outputs.slug }}>
           EOF

@@ -41,7 +41,8 @@
     "README.md",
     "LICENSE",
     "scripts/install-opencode.sh",
-    "scripts/check-marketplace.js"
+    "scripts/check-marketplace.js",
+    "scripts/marketplace-slug.js"
   ],
   "engines": {
     "node": ">=20"
