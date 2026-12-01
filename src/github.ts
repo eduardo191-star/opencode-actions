@@ -339,7 +339,14 @@ export interface PullFile {
 
 export interface Commit {
   sha: string
-  commit: { message: string; author: { name: string; date: string } }
+  commit: {
+    message: string
+    author: { name: string; date: string }
+    // The tree the commit points at. `git/commits` takes *this* sha as its
+    // `tree`, never the commit's own sha, which is the mistake that left the
+    // work branch unseeded and its pull request unopenable.
+    tree: { sha: string }
+  }
   files?: PullFile[]
   stats?: { additions: number; deletions: number; total: number }
 }
