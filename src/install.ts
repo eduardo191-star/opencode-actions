@@ -140,7 +140,7 @@ async function main() {
         model: options.model,
         plugins: options.plugins,
         actionRef: options.actionRef,
-        version: packageVersion(),
+        version: "latest",
         stack: found.stack,
       })
 

@@ -228,14 +228,18 @@ export function workflowTemplates(options: {
   model?: string
   plugins?: string
   actionRef?: string
-  /** Exact npm version, so the template does not resolve `latest` at run time. */
+  /**
+   * npm dist-tag the workflow installs. It is always `latest`: a repository
+   * should run the newest published bot without a resync for every release.
+   */
   version?: string
   stack?: Stack
 }): WorkflowFile[] {
   const actionRef = options.actionRef ?? "v0"
-  // A template without a version still has to be usable, so it falls back to the
-  // floating tag rather than printing `undefined` into a workflow file.
-  const version = options.version ?? "latest"
+  // Always the floating tag, even when a caller passes an exact version: the
+  // npm `latest` tag is the source of truth for "the bot", and a pinned version
+  // left repositories on an old release until the next template sync.
+  const version = "latest"
   const configRef = options.configRef ?? "main"
   const plugins = options.plugins ?? "@eduardo191labs/opencode-free-pi@latest"
 

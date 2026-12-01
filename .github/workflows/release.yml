@@ -146,24 +146,38 @@ jobs:
       - name: Pack for the release assets
         run: npm pack
 
+      - name: Create the release tag when this was a manual run
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          set -euo pipefail
+          TAG="v${{ steps.version.outputs.value }}"
+          if git ls-remote --tags origin "refs/tags/$TAG" | grep -q .; then
+            echo "::notice::tag $TAG already exists; reusing it"
+          else
+            git tag "$TAG"
+            git push origin "$TAG"
+            echo "::notice::created $TAG"
+          fi
+
       - name: Create or update the GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_name }}
-          name: ${{ steps.version.outputs.value }}
+          # A manual run has no release tag in github.ref_name; it tags the
+          # version just published so the release and the package agree.
+          tag_name: v${{ steps.version.outputs.value }}
+          name: v${{ steps.version.outputs.value }}
           files: "*.tgz"
           generate_release_notes: true
           fail_on_unmatched_files: true
 
       - name: Move the floating major tag
-        if: startsWith(github.ref, 'refs/tags/v')
         run: |
           set -euo pipefail
           MAJOR="v${{ steps.version.outputs.value }}"
           MAJOR="${MAJOR%%.*}"
           git tag -f "$MAJOR"
           git push origin "$MAJOR" --force
-          echo "::notice::$MAJOR now points to $GITHUB_REF_NAME"
+          echo "::notice::$MAJOR now points to v${{ steps.version.outputs.value }}"
 
       - name: Summary
         run: |
@@ -174,6 +188,6 @@ jobs:
           |---|---|
           | npm | \`@eduardo191labs/opencode-actions@${{ steps.version.outputs.value }}\` |
           | already published | ${{ steps.exists.outputs.already }} |
-          | tag | \`${{ github.ref_name }}\` |
-          | major | \`${GITHUB_REF_NAME%%.*}\` |
+          | tag | \`v${{ steps.version.outputs.value }}\` |
+          | major | \`v${{ steps.version.outputs.value }}\` |
           EOF
