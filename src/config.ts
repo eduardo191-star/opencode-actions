@@ -348,8 +348,8 @@ export const DEFAULT_CONFIG: BotConfig = {
       force_push: "deny",
     },
     model: {
-      id: "opencode/big-pickle",
-      reasoning: "medium",
+      id: "free-pi/glm-5.3-flash",
+      reasoning: "max",
     },
     review: {
       on_findings: "comment",

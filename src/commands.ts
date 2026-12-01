@@ -265,7 +265,7 @@ export function helpText(config: BotConfig) {
   const lines = [`### Commands`, "", `Write \`${prefix} <command>\` in a comment, or mention the bot. Examples:`, ""]
   lines.push("```")
   lines.push(`${prefix} fix the null check in loader.ts`)
-  lines.push(`${prefix} review @free-pi/deepseek-v4.1-flash#high`)
+  lines.push(`${prefix} review @free-pi/glm-5.3-flash#high`)
   lines.push(`${prefix} implement` + "   # on an issue: branch, PR, commits")
   lines.push("```")
   lines.push("")
@@ -284,9 +284,9 @@ export function helpText(config: BotConfig) {
     "Choose a model for one request by naming it in the message:",
     "",
     "```",
-    `@free-pi/deepseek-v4.1-flash#high     # a model and a reasoning level`,
+    `@free-pi/glm-5.3-flash#high     # a model and a reasoning level`,
     `--reasoning low                       # only the level`,
-    `--model free-pi/deepseek-v4.1-flash   # only the model`,
+    `--model free-pi/glm-5.3-flash   # only the model`,
     "```",
   )
   if (model) {

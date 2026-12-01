@@ -9,8 +9,8 @@
  *
  * So the comment can say it:
  *
- *     /bot review @free-pi/deepseek-v4.1-flash#high
- *     /bot review --model free-pi/deepseek-v4.1-flash --reasoning low
+ *     /bot review @free-pi/glm-5.3-flash#high
+ *     /bot review --model free-pi/glm-5.3-flash --reasoning low
  *     /bot explain --reasoning high
  *
  * The grammar is deliberately small. `@provider/model` is what people already
@@ -80,7 +80,7 @@ export function parseOverrides(body: string): RequestOverrides {
 /**
  * Apply an override to a compiled model id.
  *
- * `free-pi/deepseek-v4.1-flash#max` is provider/model plus variant. A request
+ * `free-pi/glm-5.3-flash#max` is provider/model plus variant. A request
  * that names only a reasoning level keeps the model and changes the variant; one
  * that names a model keeps the configured variant unless it brought its own.
  */
