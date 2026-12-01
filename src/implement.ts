@@ -241,20 +241,32 @@ async function ensureBranchExists(github: GitHub, repo: RepoRef, branch: string,
   // GitHub will not open a pull request whose head has no commits beyond the
   // base — "No commits between …" — and the whole point of preparing the branch
   // first is that the draft pull request exists while the agent works. The
-  // commit is empty (`tree` of the base), so it changes nothing to review and
-  // the first real commit sits on top of it.
+  // commit is empty (the base's tree), so it changes nothing to review and the
+  // first real commit sits on top of it.
+  //
+  // `git/commits` takes a **tree** sha, not a commit sha: passing the base commit
+  // here is rejected by the API, and the rejection was swallowed by the catch, so
+  // the branch was created at the base with no commits, the pull request could
+  // not open, and the agent's work had nowhere to land. The tree has to be read
+  // from the base commit first. A commit without it is not seeded at all rather
+  // than seeded at the base: returning the base sha would recreate the same
+  // "No commits between" failure in silence.
+  const baseCommit = await github.getCommit(repo, head.object.sha).catch(() => null)
+  const tree = baseCommit?.commit?.tree?.sha
+  if (!tree) return null
   const seeded = await github
     .createCommit(repo, {
       message: withSkipCi(
         `chore: start work on ${branch}\n\n${issueTrailer(issueFromText(branch) ?? 0)}`.trim(),
         botLayer(config).ci_on_bot_commits === true,
       ),
-      tree: head.object.sha,
+      tree,
       parents: [head.object.sha],
     })
     .catch(() => null)
 
-  const sha = seeded?.sha ?? head.object.sha
+  if (!seeded?.sha) return null
+  const sha = seeded.sha
   if (existing) {
     // Move the empty branch onto the seeded commit rather than recreating it.
     const moved = await github.updateRef(repo, branch, sha).catch(() => null)

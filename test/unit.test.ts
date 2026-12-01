@@ -705,6 +705,10 @@ test("the branch and the draft pull request exist before the agent runs", async 
       created = true
       return {}
     },
+    getCommit: async (_ref: unknown, sha: string) => ({
+      sha,
+      commit: { message: "base", author: { name: "a", date: "" }, tree: { sha: "tree" } },
+    }),
     createCommit: async () => ({ sha: "seeded" }),
     paginate: async () => [],
     createPull: async (_ref: unknown, pull: any) => {
@@ -770,6 +774,10 @@ test("a branch that exists but is empty is seeded before the pull request", asyn
       return { object: { sha: branch === "master" ? "base" : "empty" } }
     },
     compare: async () => ({ status: "identical", ahead_by: 0, behind_by: 0, files: [], commits: [] }),
+    getCommit: async (_ref: unknown, sha: string) => ({
+      sha,
+      commit: { message: "base", author: { name: "a", date: "" }, tree: { sha: "tree" } },
+    }),
     createCommit: async () => ({ sha: "seeded" }),
     updateRef: async (_ref: unknown, branch: string, sha: string) => {
       calls.push(`updateRef ${branch} ${sha}`)
@@ -795,6 +803,63 @@ test("a branch that exists but is empty is seeded before the pull request", asyn
   assert.ok(calls.includes("updateRef opencode/issue-6-doenload seeded"))
   assert.ok(!calls.includes("createRef"))
   assert.ok(calls.includes("createPull opencode/issue-6-doenload"))
+})
+
+// The seeded commit is built with the Git database API. That endpoint takes the
+// *tree* a commit points at as its `tree`, not the commit itself: a commit SHA in
+// that field is rejected, and the catch below it turns the rejection into a
+// silently unseeded branch. GitHub then refuses the pull request ("No commits
+// between …") and the agent's work has nowhere to go — the issue's "the bot
+// cannot create a PR and the work is thrown away". A fake that only returns a
+// sha would hide this; the fixture below only accepts the real contract.
+test("the seeded commit is built from the base's tree, not the base commit", async () => {
+  const seen: { tree: string; parents: string[] }[] = []
+  let created = false
+  const github = {
+    getRepository: async () => ({ default_branch: "master" }),
+    getRef: async (_ref: unknown, branch: string) => {
+      if (branch === "master") return { object: { sha: "base-sha" } }
+      return created ? { object: { sha: "seeded" } } : null
+    },
+    // `commits/<sha>` is how the commit that the base points at is read.
+    getCommit: async (_ref: unknown, sha: string) => {
+      if (sha !== "base-sha") throw new Error(`unknown commit ${sha}`)
+      return { sha: "base-sha", commit: { message: "base", author: { name: "a", date: "" }, tree: { sha: "base-tree" } } }
+    },
+    createCommit: async (_ref: unknown, input: { tree: string; parents: string[] }) => {
+      seen.push({ tree: input.tree, parents: input.parents })
+      // The API rejects a `tree` that is not a tree. Mirroring the failure (not
+      // just recording the argument) is what makes an unseeded branch visible.
+      if (input.tree !== "base-tree") throw new Error(`tree ${input.tree} is not a tree`)
+      return { sha: "seeded" }
+    },
+    createRef: async (_ref: unknown, branch: string, sha: string) => {
+      seen.push({ tree: `ref ${branch} ${sha}`, parents: [] })
+      created = true
+      return {}
+    },
+    paginate: async () => [],
+    createPull: async (_ref: unknown, pull: any) => {
+      // GitHub refuses a head with no commits beyond the base.
+      const head = seen.find((entry) => entry.tree.startsWith(`ref ${pull.head} `))
+      if (!head || head.tree === `ref ${pull.head} base-sha`) {
+        throw new Error("No commits between master and " + pull.head)
+      }
+      return { number: 8, html_url: "u" }
+    },
+  } as any
+
+  const prepared = await prepareWork(
+    { github, repo: { owner: "o", repo: "r" }, config: DEFAULT_CONFIG },
+    { issueNumber: 8, title: "Doenload", body: "" },
+  )
+
+  assert.ok(!("rejected" in prepared))
+  // The seed exists, it is built from the tree, and it chains onto the base.
+  assert.equal(seen.find((entry) => entry.tree === "base-tree")?.parents[0], "base-sha")
+  if (!("rejected" in prepared)) {
+    assert.equal(prepared.pr?.number, 8, "the pull request opens on a branch with a commit")
+  }
 })
 
 // --------------------------------------------- a comment is about that branch
