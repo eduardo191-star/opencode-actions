@@ -312,6 +312,11 @@ jobs:
         with:
           ref: \${{ github.event.client_payload.payload.pull_request.head.sha || github.event.client_payload.payload.workflow_run.head_sha || github.event.client_payload.payload.repository.default_branch || github.event.repository.default_branch }}
           fetch-depth: 0
+          # The persisted credential is an http.<url>.extraheader carrying the
+          # workflow token, which overrides any token in a push URL and can
+          # never touch .github/workflows/. The action pushes with its own
+          # (app) credential, so the checkout's must not survive in the config.
+          persist-credentials: false
 
       # The forwarded payload is written to a file so the CLI reads one shape
       # from one path. It unwraps \`{ event, payload }\` itself.
