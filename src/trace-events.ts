@@ -85,6 +85,11 @@ export function toTrace(event: Record<string, unknown>): TraceEvent[] {
     case "tool_use": {
       const state = (part.state ?? {}) as Record<string, any>
       const name = String(part.tool ?? "tool")
+      // `edit`, `write` and `patch` carry the change in `state.metadata.diff`;
+      // storing it means the trace page can show what was written instead of the
+      // fact that something was.
+      const metadata = (state.metadata ?? {}) as Record<string, unknown>
+      const diff = typeof metadata.diff === "string" && metadata.diff.trim() ? clip(metadata.diff, MAX_OUTPUT) : undefined
       const events: TraceEvent[] = [
         {
           kind: "tool",
@@ -93,6 +98,7 @@ export function toTrace(event: Record<string, unknown>): TraceEvent[] {
             input: (state.input ?? {}) as Record<string, unknown>,
             status: state.status === "error" ? "error" : "completed",
             ...(state.status === "error" && state.error?.message ? { error: clip(String(state.error.message), 2000).text } : {}),
+            ...(diff ? { diff: diff.text, truncated: diff.truncated } : {}),
           },
         },
       ]

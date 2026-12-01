@@ -147,10 +147,18 @@ export async function implementIssue(ctx: {
   await git(ctx.workspace, ["fetch", "origin", branch, "--depth", "1"]).catch(() => null)
   await git(ctx.workspace, ["checkout", "-B", branch, "FETCH_HEAD"]).catch(() => null)
 
+  // The baseline for "what did this pass change" is where the branch was when the
+  // pass started — not the default branch. Collapsing against `base` runs
+  // `git reset --soft main` on a work branch, which unwinds the seed commit and
+  // every commit from an earlier pass: the push then needs a force, and the work
+  // the branch already carried disappears from it. That is the mechanism behind
+  // "the bot deletes the commits when it finishes".
+  const startSha = await git(ctx.workspace, ["rev-parse", "HEAD"]).then((r) => r.stdout.trim()).catch(() => "")
+
   const prompt = implementPrompt(options, branch, base, existing ? existing.number : null)
   const result = await run(prompt)
 
-  const current = await collectWork(ctx.workspace, base, config)
+  const current = await collectWork(ctx.workspace, startSha || null, config)
   if (!current.dirty) {
     return { unchanged: true, branch, pr: existing ? existing.number : null, text: result.text }
   }

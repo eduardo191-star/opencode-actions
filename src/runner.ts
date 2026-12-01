@@ -98,12 +98,17 @@ export interface Renderer {
   toolLine(icon: string, title: string, detail?: string): void
   /** What the tool returned, indented under its line. */
   toolOutput(text: string): void
+  /** The diff an editing tool produced, rendered as one. */
+  toolDiff(diff: string): void
   /** A reasoning paragraph, dimmed like the TUI's thinking block. */
   thinking(text: string): void
   /** Assistant prose, as it streams. */
   text(chunk: string): void
   note(text: string): void
   banner(lines: string[]): void
+  /** Open a foldable section, named for what is inside it. */
+  openGroup(title: string): void
+  closeGroup(): void
   step(detail: string): void
   summary(info: {
     model?: string
@@ -148,16 +153,18 @@ export function createRenderer(
   let started = Date.now()
   let outputLines = 0
   let tools = 0
+  let stepCount = 0
+  /** Whether a group is open, so `close()` never leaves one dangling. */
+  let groupOpen = false
 
   // Decided by the mode, not by the caller's environment: an action step has no
   // terminal, and the log is read in a browser.
   const previousColor = useColor
   if (mode === "github") useColor = false
 
-  if (mode === "github") {
-    // GitHub folds long output; each step gets a ::group:: so the run log reads like a TUI.
-    write("::group::opencode agent")
-  }
+  // Groups are per step now (`openGroup` in `step_start`), so the log collapses
+  // to the list of steps. The banner stays outside any group, where it is always
+  // visible.
 
   return {
     onEvent(event) {
@@ -167,6 +174,16 @@ export function createRenderer(
       } catch {
         // Observability must never be able to fail a run.
       }
+    },
+    openGroup(title) {
+      if (mode !== "github") return
+      write(`::group::${title}`)
+      groupOpen = true
+    },
+    closeGroup() {
+      if (!groupOpen) return
+      write("::endgroup::")
+      groupOpen = false
     },
     banner(lines) {
       for (const line of lines) write(c(ANSI.cyan, line))
@@ -178,6 +195,18 @@ export function createRenderer(
       const suffix = detail ? c(ANSI.dim, ` (${detail})`) : ""
       write(c(ANSI.dim, String(tools).padStart(2, " ")) + " " + `${c(ANSI.magenta, icon)} ${c(ANSI.bold, title)}${suffix}`)
       outputLines = 0
+    },
+    toolDiff(diff) {
+      const lines = diff.replace(/\n+$/, "").split("\n")
+      // Bounded like the output: a whole-file rewrite is still one line per line
+      // of the file, and the log is read on a phone.
+      const max = 60
+      const shown = lines.length <= max ? lines : [...lines.slice(0, 30), `… ${lines.length - max} more lines …`, ...lines.slice(-29)]
+      for (const line of shown) {
+        const colour = line.startsWith("+") ? ANSI.green : line.startsWith("-") ? ANSI.red : line.startsWith("@@") ? ANSI.cyan : ANSI.dim
+        write(c(colour, `   ${line}`))
+      }
+      outputLines += shown.length
     },
     toolOutput(text) {
       const body = text.trimEnd()
@@ -238,7 +267,7 @@ export function createRenderer(
       write(c(ANSI.green, "✓ ") + c(ANSI.dim, parts.join(" · ")))
     },
     close() {
-      if (mode === "github") write("::endgroup::")
+      this.closeGroup()
       useColor = previousColor
     },
   }
@@ -424,12 +453,20 @@ export async function runOpencode(options: RunOptions): Promise<RunResult> {
           const name = part?.tool ?? "tool"
           const state = part?.state ?? {}
           const input = (state.input ?? {}) as Record<string, unknown>
+          // `edit`, `write` and `patch` put the change itself in
+          // `state.metadata.diff` — it is the only record of what the tool did to
+          // the file, and the confirmation string in `state.output` says nothing a
+          // person can read. Without it the log shows "Edit README.md" and the
+          // reader has to guess what changed.
+          const metadata = (state.metadata ?? {}) as Record<string, unknown>
+          const diff = typeof metadata.diff === "string" && metadata.diff.trim() ? metadata.diff : undefined
           const entry = {
             name,
             input,
             status: (state.status === "error" ? "error" : "completed") as "completed" | "error",
             output: typeof state.output === "string" ? state.output : undefined,
             error: typeof state.error === "string" ? state.error : undefined,
+            diff,
           }
           result.tools.push(entry)
           // A tool call means anything said before it was commentary, so the
@@ -443,6 +480,10 @@ export async function runOpencode(options: RunOptions): Promise<RunResult> {
             // rejected permission and an empty grep all look identical without it.
             if (entry.status === "error" && entry.error) renderer.toolOutput(`error: ${entry.error}`)
             else if (entry.output) renderer.toolOutput(entry.output)
+            // The diff is the change, shown after the confirmation: a person
+            // reading the log wants to see what was written, not that something
+            // was written.
+            if (entry.diff) renderer.toolDiff(entry.diff)
           }
           break
         }

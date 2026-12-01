@@ -26,6 +26,7 @@ import {
   issueTriageBody,
   reviewSummaryBody,
   severityRank,
+  structuredReplyBody,
   type Finding,
   type ReviewResult,
 } from "./format.js"
@@ -739,12 +740,28 @@ export async function handleComment(
   // Commit before commenting: the comment is the receipt for the work, and a
   // receipt that arrives before the commit can describe a push that then fails.
   const pushed = writes ? await commitCommandWork(ctx, input, invocation.command, spoken(result), result.startSha) : null
+  // A structured reply when the run's JSON has the parts, and the plain text
+  // otherwise: a wall of prose from a long run reads as noise, sections read as
+  // an answer.
+  const json = (result as { resultJson?: Record<string, unknown> }).resultJson ?? {}
   const body = pushed?.commit
-    ? `${spoken(result)}\n\n---\n\nCommitted \`${pushed.commit}\` to \`${pushed.branch}\`.`
-    : spoken(result)
+    ? structuredReplyBody(
+        config,
+        {
+          command: invocation.command,
+          summary: (json.summary as string) ?? spoken(result),
+          changes: (json.changes as string[] | undefined) ?? [],
+          tests: (json.tests as string | undefined) ?? undefined,
+          files: pushed.files,
+          branch: pushed.branch,
+          pr: pushed.pr,
+        },
+        { actor: input.actor, command: invocation.command, model: result.model, cost: result.cost, durationMs: result.durationMs },
+      )
+    : commandReplyBody(config, spoken(result), { actor: input.actor, command: invocation.command })
 
   if (permission(config, "comment") === "allow") {
-    await github.comment(repo, input.issueNumber, commandReplyBody(config, body, { actor: input.actor, command: invocation.command }))
+    await github.comment(repo, input.issueNumber, body)
   }
   await react(github, repo, subjectFor({ number: input.issueNumber, isPull: input.kind === "pull_request", commentId: input.commentId }), REACTIONS.done)
   return { replied: true, ...(pushed ?? {}) }
@@ -780,7 +797,7 @@ async function commitCommandWork(
   command: string,
   summary: string,
   startSha?: string,
-): Promise<{ commit?: string; branch?: string; pr?: number } | null> {
+): Promise<{ commit?: string; branch?: string; pr?: number; files?: { filename: string; additions: number; deletions: number; status: string }[] } | null> {
   const { github, repo, config } = ctx
   if (permission(config, "push_pr_branch") !== "allow") return null
 
@@ -796,6 +813,18 @@ async function commitCommandWork(
   }
 
   const message = `chore(${command}): ${summary.split("\n")[0]?.slice(0, 60) ?? command}`
+
+  // The files the commit carries, for the reply. Read from the local diff so the
+  // numbers are this pass's, not the branch's whole history.
+  const stat = await git(ctx.workspace, ["diff", "--numstat", startSha ?? "HEAD", "HEAD"]).catch(() => ({ stdout: "", code: 1 }))
+  const files = stat.stdout
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => {
+      const [additions, deletions, filename] = line.split("\t")
+      return { filename: filename ?? "", additions: Number(additions ?? 0), deletions: Number(deletions ?? 0), status: "modified" as const }
+    })
+    .filter((file) => file.filename)
 
   if (input.kind === "pull_request") {
     const pull = await github.getPull(repo, input.issueNumber)
@@ -822,7 +851,7 @@ async function commitCommandWork(
       if (!rescued) throw error
       ctx.log(`push rejected; the commit landed through the API as ${rescued.sha.slice(0, 7)}`)
     }
-    return { commit: commit.sha.slice(0, 7), branch }
+    return { commit: commit.sha.slice(0, 7), branch, files }
   }
 
   const issue = await github.getIssue(repo, input.issueNumber)
@@ -846,7 +875,7 @@ async function commitCommandWork(
   // `ensureBranch` rebases this commit onto the branch as it actually is, and it
   // owns the push — including its API rescue when the push is refused.
   await ensureBranch(ctx.github, ctx.repo, prepared.branch, prepared.base, ctx.workspace, config)
-  return { commit: commit.sha.slice(0, 7), branch: prepared.branch, pr: prepared.pr?.number }
+  return { commit: commit.sha.slice(0, 7), branch: prepared.branch, pr: prepared.pr?.number, files }
 }
 
 function compiledFor(config: BotConfig, mode: TaskMode, workspace: string) {

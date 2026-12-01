@@ -1514,12 +1514,16 @@ test("the github renderer writes no escape sequences", async () => {
   const sink = { write: (chunk: string) => ((buffer += chunk), true) } as unknown as NodeJS.WritableStream
 
   const renderer = createRenderer("github", sink)
+  renderer.openGroup("step 1 · build")
   renderer.toolLine("≡", "filesystem:read text file", "/a/README.md")
   renderer.note("a note")
   renderer.toolOutput("output line")
   renderer.summary({ cost: 0.001, tokens: { input: 10, output: 5 }, durationMs: 1000, tools: 1 })
   renderer.close()
 
-  assert.ok(buffer.includes("::group::"), "it is still a foldable group")
+  // Groups are per step now; a run without steps folds nothing, which is fine —
+  // there is nothing to fold.
+  assert.ok(buffer.includes("::group::step 1"), "steps are foldable groups")
+  assert.ok(buffer.includes("::endgroup::"), "the step group is closed")
   assert.ok(!/\x1b\[/.test(buffer), `escape sequences leaked: ${JSON.stringify(buffer.slice(0, 120))}`)
 })

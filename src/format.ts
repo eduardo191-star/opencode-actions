@@ -181,6 +181,67 @@ export function commandReplyBody(config: BotConfig, text: string, meta: { actor:
   return lines.join("\n")
 }
 
+/**
+ * A reply that has structure to collapse into.
+ *
+ * The model's JSON result carries the parts a reader wants in an order they can
+ * scan — what it concluded, what changed, which files — and `text` is only the
+ * fallback when the JSON is missing. A wall of prose from a long run reads as
+ * noise; sections read as an answer.
+ */
+export function structuredReplyBody(
+  config: BotConfig,
+  parts: {
+    command: string
+    summary?: string
+    /** One line per change, as the model wrote them. */
+    changes?: string[]
+    /** Verification the model ran, if it said. */
+    tests?: string
+    /** Files the pass touched, from the commit. */
+    files?: { filename: string; additions: number; deletions: number; status: string }[]
+    /** What the model said, when there is no JSON summary. */
+    text?: string
+    branch?: string
+    pr?: number
+  },
+  meta: { actor: string; command: string; model?: string; cost?: number; durationMs?: number },
+) {
+  const lines: string[] = [header(config, `\`${parts.command}\``), ""]
+
+  const summary = (parts.summary ?? parts.text ?? "").trim()
+  if (summary) {
+    lines.push(summary.length > 1200 ? `${summary.slice(0, 1200)}…` : summary, "")
+  }
+
+  if (parts.branch) {
+    const pr = parts.pr ? ` [#${parts.pr}](${pullUrl(parts.branch, parts.pr)})` : ""
+    lines.push(`**Branch:** \`${parts.branch}\`${pr}`, "")
+  }
+
+  if (parts.changes?.length) {
+    lines.push("### What changed", "", ...parts.changes.map((change) => `- ${change}`), "")
+  }
+
+  if (parts.files?.length) {
+    lines.push("### Files", "", ...parts.files.slice(0, 12).map((file) => `- \`${file.filename}\` (+${file.additions}/−${file.deletions})`))
+    if (parts.files.length > 12) lines.push(`- … ${parts.files.length - 12} more`)
+    lines.push("")
+  }
+
+  if (parts.tests) {
+    lines.push("### Verification", "", parts.tests, "")
+  }
+
+  lines.push(footer(config, { ...meta, ...(parts.branch ? { branch: parts.branch } : {}) }))
+  return lines.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd()
+}
+
+function pullUrl(branch: string, number: number) {
+  const repo = process.env.GITHUB_REPOSITORY ?? ""
+  return repo ? `https://github.com/${repo}/pull/${number}` : `#${number}`
+}
+
 export function errorBody(config: BotConfig, message: string, hint?: string) {
   const lines = [header(config, "run failed"), "", "```", message.trim().slice(0, 3000), "```"]
   if (hint) lines.push("", `> ${hint}`)

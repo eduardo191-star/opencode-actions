@@ -51,6 +51,14 @@ export interface ToolPayload {
   status?: "completed" | "error"
   /** Present when `status` is `error`. */
   error?: string
+  /**
+   * The change an editing tool made (`edit`, `write`, `patch`), from the tool's
+   * `state.metadata.diff`. It is the only record of what the tool did to the
+   * file, and the trace page renders it as one.
+   */
+  diff?: string
+  /** Characters cut from `diff`, when it was too large to store whole. */
+  truncated?: number
 }
 
 export interface SummaryPayload {

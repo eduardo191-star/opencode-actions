@@ -34,6 +34,9 @@ export interface TimelineEntry {
   /** The output that followed the tool, if any. */
   output?: string
   outputError?: string
+  /** The diff an editing tool produced, rendered as one. */
+  diff?: string
+  diffTruncated?: number
   /** True when the text block is the run's answer rather than narration. */
   isAnswer?: boolean
 }
@@ -94,6 +97,7 @@ export function buildTimeline(events: StoredTraceEvent[]): TimelineEntry[] {
           key: `${event.seq}`,
           at: event.at,
           tool: event.payload,
+          ...(event.payload.diff ? { diff: event.payload.diff, diffTruncated: event.payload.truncated } : {}),
           ...(paired ? { output: (next.payload as { text?: string }).text, outputError: (next.payload as { error?: string }).error } : {}),
         })
         if (paired) i += 1

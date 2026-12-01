@@ -252,6 +252,13 @@ export async function collapseAgentCommits(cwd: string, base: string, config: Bo
 
   // `--soft` keeps the tree exactly as it is and only moves the branch back, so
   // the net effect of those commits is staged as one change.
+  //
+  // `base` must be where this pass started. Rewinding to the *default branch*
+  // here unwinds the seed commit and every commit an earlier pass left on the
+  // work branch — the work vanishes from the branch and the push needs a force,
+  // which is the "the bot deletes my commits" failure. Callers that have no
+  // recorded start pass `null` and get no collapse at all, which loses nothing:
+  // the commits are still there, and `commitAll` stages whatever is dirty.
   const reset = await git(cwd, ["reset", "--soft", base])
   if (reset.code !== 0) return null
   return { collapsed: count, files }
@@ -265,8 +272,21 @@ export async function collapseAgentCommits(cwd: string, base: string, config: Bo
  * first, so the answer is about the change, not about how it was left.
  */
 export async function collectWork(cwd: string, base: string | null, config: BotConfig) {
-  if (base) await collapseAgentCommits(cwd, base, config)
+  if (base && (await isAncestor(cwd, base))) await collapseAgentCommits(cwd, base, config)
   return state(cwd)
+}
+
+/**
+ * Whether `base` is an ancestor of HEAD.
+ *
+ * A sha that is not an ancestor — the default branch when the work branch has
+ * moved past it, a typo, a sha from another clone — would be rewound to by the
+ * collapse, taking the branch's own history with it. `merge-base --is-ancestor`
+ * is the cheap check that makes the collapse impossible to destroy history.
+ */
+async function isAncestor(cwd: string, base: string): Promise<boolean> {
+  const result = await git(cwd, ["merge-base", "--is-ancestor", base, "HEAD"])
+  return result.code === 0
 }
 
 export async function commitAll(cwd: string, message: string, config: BotConfig) {

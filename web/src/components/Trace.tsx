@@ -207,10 +207,58 @@ function ToolLine({ entry }: { entry: TimelineEntry }) {
           {entry.outputError && (
             <pre className="tool-output border-b border-line px-3 py-2.5 font-mono text-[13px] text-bad">{entry.outputError}</pre>
           )}
+          {entry.diff && <Diff text={entry.diff} truncated={entry.diffTruncated} />}
           {entry.output && <Output text={entry.output} />}
         </div>
       )}
     </li>
+  )
+}
+
+/**
+ * A diff, coloured line by line.
+ *
+ * This is what "the bot wrote something" actually means, and it is the block a
+ * person opens. Colour is per line rather than a library: the additions are green,
+ * the removals red, the hunk headers cyan, everything else dim — the same reading
+ * a terminal gives, without a syntax highlighter in the bundle.
+ */
+function Diff({ text, truncated }: { text: string; truncated?: number }) {
+  const [full, setFull] = useState(false)
+  const lines = text.replace(/\n+$/, "").split("\n")
+  const LIMIT = 60
+  const cut = lines.length > LIMIT
+  const shown = full || !cut ? lines : [...lines.slice(0, 30), `… ${lines.length - LIMIT} more lines …`, ...lines.slice(-29)]
+
+  return (
+    <div className="border-b border-line">
+      <pre className="tool-output max-h-96 overflow-auto px-3 py-2.5 font-mono text-[13px] leading-relaxed">
+        {shown.map((line, index) => {
+          const tone =
+            line.startsWith("+") && !line.startsWith("+++")
+              ? "text-ok"
+              : line.startsWith("-") && !line.startsWith("---")
+                ? "text-bad"
+                : line.startsWith("@@") || line.startsWith("***")
+                  ? "text-live"
+                  : "text-ink-dim"
+          return (
+            <div key={index} className={tone}>
+              {line || " "}
+            </div>
+          )
+        })}
+      </pre>
+      {(cut || truncated) && (
+        <button
+          type="button"
+          onClick={() => setFull((value) => !value)}
+          className="w-full border-t border-line px-3 py-2 text-left text-xs text-ink-faint transition-colors hover:text-ink"
+        >
+          {full ? "show less" : `show all ${lines.length}${truncated ? ` (+${truncated} chars cut)` : ""} lines`}
+        </button>
+      )}
+    </div>
   )
 }
 
