@@ -1500,7 +1500,7 @@ echo '{"type":"step_finish","part":{"cost":0,"tokens":{"input":1,"output":1}}}'
 // coloured log is worse there than a plain one. The action always runs in
 // `github` mode, and relying on NO_COLOR to have been set put the codes in every
 // live run.
-test("the github renderer writes no escape sequences", async () => {
+test("the github renderer groups steps and keeps colour", async () => {
   const { createRenderer } = await import("../dist/runner.js")
   let buffer = ""
   const sink = { write: (chunk: string) => ((buffer += chunk), true) } as unknown as NodeJS.WritableStream
@@ -1508,14 +1508,17 @@ test("the github renderer writes no escape sequences", async () => {
   const renderer = createRenderer("github", sink)
   renderer.openGroup("step 1 · build")
   renderer.toolLine("≡", "filesystem:read text file", "/a/README.md")
+  renderer.thinking("the reason for the call")
   renderer.note("a note")
   renderer.toolOutput("output line")
   renderer.summary({ cost: 0.001, tokens: { input: 10, output: 5 }, durationMs: 1000, tools: 1 })
   renderer.close()
 
-  // Groups are per step now; a run without steps folds nothing, which is fine —
-  // there is nothing to fold.
   assert.ok(buffer.includes("::group::step 1"), "steps are foldable groups")
   assert.ok(buffer.includes("::endgroup::"), "the step group is closed")
-  assert.ok(!/\x1b\[/.test(buffer), `escape sequences leaked: ${JSON.stringify(buffer.slice(0, 120))}`)
+  assert.ok(buffer.includes("💭"), "reasoning has a marker even without colour")
+  // GitHub renders ANSI in its log viewer; NO_COLOR is the only opt-out.
+  if (process.env.NO_COLOR === undefined) {
+    assert.ok(/\x1b\[/.test(buffer), `expected colour in the github log: ${JSON.stringify(buffer.slice(0, 160))}`)
+  }
 })

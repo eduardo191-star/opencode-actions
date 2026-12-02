@@ -51,11 +51,13 @@ test("the merge tool refuses agent-side merges before touching the network", asy
         child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "initialized" }) + "\n")
         child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name, arguments: args } }) + "\n")
         child.stdin.end()
-        // Give the server a moment to answer, then take whatever arrived.
+        // Give the server a moment to answer, then take whatever arrived. The
+        // whole suite runs in parallel, so a cold Node start can take more than
+        // a second on a loaded runner; 1.5s made this test flaky, not the guard.
         setTimeout(() => {
           child.kill()
           resolve(out)
-        }, 1500)
+        }, 5000)
       })
 
     const out = await call("github_merge_pull_request", { number: 1 })

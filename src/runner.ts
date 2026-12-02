@@ -84,10 +84,9 @@ export const ANSI = {
   blue: "\x1b[34m",
 }
 
-// Colour is for a terminal. GitHub's log viewer prints the escape sequences as
-// literal `^[[90m` text, which is worse than no colour at all -- and the action
-// runs in `github` mode, so that is the common case. `createRenderer` turns this
-// off for that mode instead of relying on the environment to have done it.
+// Colour is for a terminal, and GitHub's log viewer renders ANSI colours in the
+// browser. The action normally runs in `github` mode, so colour is kept there
+// too; only an explicit NO_COLOR wins.
 let useColor = process.env.NO_COLOR === undefined && process.env.TERM !== "dumb"
 const c = (code: string, text: string) => (useColor ? `${code}${text}${ANSI.reset}` : text)
 
@@ -129,9 +128,11 @@ export interface Renderer {
  * file contents cannot answer that, so every tool line is followed by its output
  * and every reasoning block is kept.
  *
- * GitHub's own annotations drive the structure: `::group::` folds a section
- * without editing the text, and `::notice::`/`::warning::` surface a line in the
- * run summary. Nothing here depends on colour, which Actions ignores.
+ * GitHub's own workflow commands drive the structure: `::group::` folds a step
+ * so a long run collapses to a list of steps, and `::notice::`/`::warning::`
+ * surface a line in the run summary. Colour is kept because the Actions log
+ * viewer renders it; the prefixes and gutters still make the log readable when
+ * a plain text dump strips it.
  */
 export function createRenderer(
   mode: RenderMode = "github",
@@ -157,14 +158,13 @@ export function createRenderer(
   /** Whether a group is open, so `close()` never leaves one dangling. */
   let groupOpen = false
 
-  // Decided by the mode, not by the caller's environment: an action step has no
-  // terminal, and the log is read in a browser.
+  // Decide from the mode, not only from the caller's terminal: a GitHub step has
+  // no tty but its log viewer does render ANSI. NO_COLOR is still authoritative.
   const previousColor = useColor
-  if (mode === "github") useColor = false
+  if (mode === "github" && process.env.NO_COLOR === undefined) useColor = true
 
-  // Groups are per step now (`openGroup` in `step_start`), so the log collapses
-  // to the list of steps. The banner stays outside any group, where it is always
-  // visible.
+  // Groups are per step (`openGroup` in `step_start`), so a long run collapses
+  // to the list of steps. The banner stays outside any group.
 
   return {
     onEvent(event) {
@@ -176,12 +176,17 @@ export function createRenderer(
       }
     },
     openGroup(title) {
-      if (mode !== "github") return
-      write(`::group::${title}`)
-      groupOpen = true
+      if (mode === "none") return
+      if (mode === "github") {
+        write(`::group::${title}`)
+        groupOpen = true
+        return
+      }
+      write("")
+      write(c(ANSI.cyan, `▸ ${title}`))
     },
     closeGroup() {
-      if (!groupOpen) return
+      if (mode !== "github" || !groupOpen) return
       write("::endgroup::")
       groupOpen = false
     },
@@ -228,9 +233,17 @@ export function createRenderer(
       outputLines = shown.length
     },
     thinking(text) {
-      const block = text.trim()
-      if (!block) return
-      write(c(ANSI.dim, "💭 ") + c(ANSI.dim, block))
+      const block = text.trimEnd()
+      if (!block.trim()) return
+      // A gutter on every line keeps reasoning distinct from the answer even
+      // when the browser strips colour: the reasoning is marked, the answer is
+      // not. The marker is blue and the text grey so the two never look alike.
+      const lines = block.split("\n")
+      for (let index = 0; index < lines.length; index += 1) {
+        const line = lines[index] ?? ""
+        if (!line.trim()) continue
+        write(c(ANSI.blue, index === 0 ? "   💭 " : "      ") + c(ANSI.dim, line))
+      }
     },
     text(chunk) {
       if (!chunk) return
@@ -407,6 +420,7 @@ export async function runOpencode(options: RunOptions): Promise<RunResult> {
     let buffer = ""
     let answerBuffer = ""
     let answerStarted = false
+    let stepIndex = 0
     const handle = (event: Record<string, any>) => {
       result.events.push(event)
       if (event.sessionID) result.sessionID = event.sessionID
@@ -422,8 +436,11 @@ export async function runOpencode(options: RunOptions): Promise<RunResult> {
           const model = snapshot?.model?.id ?? snapshot?.model?.modelID ?? options.model
           const agent = snapshot?.agent ?? options.agent ?? "build"
           result.model = model ?? result.model
-          renderer?.note("")
-          renderer?.note(`┌ ${agent}${model ? ` · ${model}` : ""}`)
+          stepIndex += 1
+          // A step is the unit a reader navigates by. In Actions this becomes a
+          // collapsible group; in a plain log it becomes a visible header.
+          renderer?.closeGroup()
+          renderer?.openGroup(`step ${stepIndex} · ${agent}${model ? ` · ${model}` : ""}`)
           break
         }
         case "text": {
@@ -498,7 +515,10 @@ export async function runOpencode(options: RunOptions): Promise<RunResult> {
           // one on the same prompt, so they are counted rather than dropped.
           result.tokens.cacheRead = (result.tokens.cacheRead ?? 0) + Number(tokens.cache?.read ?? 0)
           result.tokens.cacheWrite = (result.tokens.cacheWrite ?? 0) + Number(tokens.cache?.write ?? 0)
-          // One line per step, so a stalled run shows which step stopped.
+          // One line per step, so a stalled run shows which step stopped. The
+          // group closes first: the receipt belongs outside the fold, where it
+          // stays visible when the step is collapsed.
+          renderer?.closeGroup()
           if (renderer) {
             const parts = [`${fmt(Number(tokens.input ?? 0))} in`, `${fmt(Number(tokens.output ?? 0))} out`]
             if (Number(tokens.reasoning ?? 0) > 0) parts.push(`${fmt(Number(tokens.reasoning ?? 0))} reasoning`)
