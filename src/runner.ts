@@ -97,6 +97,8 @@ export interface Renderer {
   toolLine(icon: string, title: string, detail?: string): void
   /** What the tool returned, indented under its line. */
   toolOutput(text: string): void
+  /** A failure that should surface above the log, not only inline. */
+  error(message: string): void
   /** The diff an editing tool produced, rendered as one. */
   toolDiff(diff: string): void
   /** A reasoning paragraph, dimmed like the TUI's thinking block. */
@@ -149,12 +151,32 @@ export function createRenderer(
 ): Renderer {
   const write = (line: string) => {
     if (mode === "none") return
+    endStream()
     out.write(line + "\n")
   }
+  // Streaming output (assistant text and reasoning) arrives in chunks that do
+  // not respect line boundaries. `stream` writes without appending a newline and
+  // `write` closes whatever line is still open, so a chunk never ends a sentence
+  // with a stray break.
+  const stream = (text: string) => {
+    if (mode === "none") return
+    out.write(text)
+    streamOpen = !text.endsWith("\n")
+  }
+  const endStream = () => {
+    if (!streamOpen || mode === "none") return
+    out.write("\n")
+    streamOpen = false
+  }
+  let streamOpen = false
   let started = Date.now()
   let outputLines = 0
   let tools = 0
   let stepCount = 0
+  /** Whether the current reasoning block already printed its marker. */
+  let reasoningOpen = false
+  /** Whether an answer block already printed its marker. */
+  let answerOpen = false
   /** Whether a group is open, so `close()` never leaves one dangling. */
   let groupOpen = false
 
@@ -177,6 +199,8 @@ export function createRenderer(
     },
     openGroup(title) {
       if (mode === "none") return
+      reasoningOpen = false
+      answerOpen = false
       if (mode === "github") {
         write(`::group::${title}`)
         groupOpen = true
@@ -195,6 +219,8 @@ export function createRenderer(
     },
     toolLine(icon, title, detail) {
       tools += 1
+      reasoningOpen = false
+      answerOpen = false
       // The running count is what makes a long log navigable: "this is tool 31"
       // says whether the run is stuck or merely thorough.
       const suffix = detail ? c(ANSI.dim, ` (${detail})`) : ""
@@ -216,43 +242,72 @@ export function createRenderer(
     toolOutput(text) {
       const body = text.trimEnd()
       if (!body) return
+      answerOpen = false
       // Bounded: a `grep` across a monorepo can return megabytes, and pasted into
       // a log it buries the line above it. The first and last parts are kept
-      // because a failure is usually at one end.
-      const lines = body.split("\n")
-      const max = 40
+      // because a failure is usually at one end. JSON is summarised first: a tool
+      // that returns a 200-line directory tree is not more informative for it.
+      const lines = (body.length > 400 ? summarizeJson(body) : null) ?? body.split("\n")
+      const max = 24
       const shown =
         lines.length <= max
           ? lines
           : [
-              ...lines.slice(0, 20),
-              c(ANSI.dim, `… ${lines.length - 40} of ${lines.length} lines hidden`),
-              ...lines.slice(-19),
+              ...lines.slice(0, 14),
+              c(ANSI.dim, `… ${lines.length - max} of ${lines.length} lines hidden`),
+              ...lines.slice(-9),
             ]
       for (const line of shown) write(c(ANSI.dim, `   │ ${line}`))
       outputLines = shown.length
     },
     thinking(text) {
-      const block = text.trimEnd()
-      if (!block.trim()) return
-      // A gutter on every line keeps reasoning distinct from the answer even
-      // when the browser strips colour: the reasoning is marked, the answer is
-      // not. The marker is blue and the text grey so the two never look alike.
-      const lines = block.split("\n")
-      for (let index = 0; index < lines.length; index += 1) {
-        const line = lines[index] ?? ""
-        if (!line.trim()) continue
-        write(c(ANSI.blue, index === 0 ? "   💭 " : "      ") + c(ANSI.dim, line))
+      const block = text.replace(/\r\n/g, "\n")
+      if (!block) return
+      answerOpen = false
+      // Reasoning is written as it arrives, with a gutter on every line and a
+      // blue marker only at the start of the block. The gutter is what keeps it
+      // distinguishable from the answer even when the viewer drops the colour.
+      const segments = block.split("\n")
+      for (let index = 0; index < segments.length; index += 1) {
+        const segment = segments[index] ?? ""
+        if (index > 0) stream("\n")
+        if (!segment) continue
+        if (index === 0) {
+          if (!reasoningOpen) stream(c(ANSI.blue, "   💭 "))
+        } else {
+          stream(c(ANSI.blue, "      "))
+        }
+        stream(c(ANSI.dim, segment))
+        reasoningOpen = true
       }
+      if (block.endsWith("\n")) reasoningOpen = false
     },
     text(chunk) {
       if (!chunk) return
+      reasoningOpen = false
       // Assistant prose is the answer, so it is printed as it arrives rather than
       // buffered: a long answer that only appears at the end reads as a hang.
-      write(chunk.trimEnd())
+      // A green bullet marks the start of each answer block; the text itself is
+      // left undecorated so it stands apart from dimmed reasoning and tools.
+      if (!answerOpen) {
+        stream(c(ANSI.green, "● "))
+        answerOpen = true
+      }
+      stream(chunk.trimEnd())
     },
     note(text) {
+      reasoningOpen = false
+      answerOpen = false
       write(c(ANSI.dim, text))
+    },
+    error(message) {
+      reasoningOpen = false
+      answerOpen = false
+      const line = String(message ?? "").replace(/\s*\n\s*/g, " ").trim() || "run failed"
+      // `::error::` is what makes the run summary show the reason instead of a
+      // bare red X.
+      if (mode === "github") write(`::error::${line.slice(0, 1000)}`)
+      else write(c(ANSI.red, `✗ ${line}`))
     },
     step(detail) {
       write("")
@@ -281,6 +336,7 @@ export function createRenderer(
     },
     close() {
       this.closeGroup()
+      endStream()
       useColor = previousColor
     },
   }
@@ -361,6 +417,63 @@ export function describeTool(name: string, input: Record<string, unknown>): { ic
 function truncate(text: string, max: number) {
   const single = text.replace(/\s+/g, " ").trim()
   return single.length > max ? single.slice(0, max - 1) + "…" : single
+}
+
+/**
+ * Turn a large JSON tool result into lines a person can scan.
+ *
+ * The MCP filesystem tools return trees as nested `{name, type, children}`
+ * objects; printed as JSON that is a page of braces for a five-line directory.
+ * Flattening it to paths keeps the same information and reads like `find`.
+ */
+export function summarizeJson(text: string): string[] | null {
+  let value: unknown
+  try {
+    value = JSON.parse(text)
+  } catch {
+    return null
+  }
+  if (Array.isArray(value) && value.some((item) => item && typeof item === "object" && "children" in item)) {
+    const tree = flattenTree(value)
+    if (tree.length) return tree
+  }
+  if (Array.isArray(value)) {
+    const head = value.slice(0, 12).map((item) => truncate(JSON.stringify(item) ?? "null", 180))
+    return value.length > 12 ? [...head, `… ${value.length - 12} more items`] : head
+  }
+  if (value && typeof value === "object") {
+    const lines = Object.entries(value as Record<string, unknown>)
+      .slice(0, 24)
+      .map(([key, item]) => {
+        const rendered =
+          item === null
+            ? "null"
+            : Array.isArray(item)
+              ? `[${item.length} items]`
+              : typeof item === "object"
+                ? "{…}"
+                : JSON.stringify(item)
+        return `${key}: ${truncate(String(rendered), 160)}`
+      })
+    return lines
+  }
+  return null
+}
+
+function flattenTree(nodes: unknown, prefix = "", out: string[] = []): string[] {
+  if (!Array.isArray(nodes)) return out
+  for (const raw of nodes) {
+    if (!raw || typeof raw !== "object") continue
+    const node = raw as Record<string, unknown>
+    const name = typeof node.name === "string" ? node.name : ""
+    if (!name) continue
+    const directory = node.type === "directory"
+    out.push(`${prefix}${name}${directory ? "/" : ""}`)
+    if (directory && Array.isArray(node.children) && out.length < 400) {
+      flattenTree(node.children, `${prefix}${name}/`, out)
+    }
+  }
+  return out
 }
 
 // --------------------------------------------------------------------- runner
@@ -523,7 +636,7 @@ export async function runOpencode(options: RunOptions): Promise<RunResult> {
             const parts = [`${fmt(Number(tokens.input ?? 0))} in`, `${fmt(Number(tokens.output ?? 0))} out`]
             if (Number(tokens.reasoning ?? 0) > 0) parts.push(`${fmt(Number(tokens.reasoning ?? 0))} reasoning`)
             if (Number(tokens.cache?.read ?? 0) > 0) parts.push(`${fmt(Number(tokens.cache.read))} cached`)
-            renderer.note(`└ step${part?.reason ? ` ${part.reason}` : ""} · ${parts.join(" / ")} · $${cost.toFixed(4)}`)
+            renderer.note(`└ step ${stepIndex || "?"} · ${parts.join(" / ")} · $${cost.toFixed(4)}`)
           }
           break
         }
@@ -543,7 +656,7 @@ export async function runOpencode(options: RunOptions): Promise<RunResult> {
         }
         case "error": {
           result.error = event.error?.message ?? "unknown error"
-          renderer?.note(c(ANSI.red, `Error: ${result.error}`))
+          renderer?.error(`Error: ${result.error}`)
           break
         }
         default:
@@ -577,7 +690,7 @@ export async function runOpencode(options: RunOptions): Promise<RunResult> {
       result.error = error.message
       result.exitCode = -1
       result.durationMs = Date.now() - started
-      renderer?.note(c(ANSI.red, `✗ could not start ${executable}: ${error.message}`))
+      renderer?.error(`✗ could not start ${executable}: ${error.message}`)
       renderer?.close()
       resolve(result)
     })
@@ -598,7 +711,7 @@ export async function runOpencode(options: RunOptions): Promise<RunResult> {
       if (!result.ok && !result.error) result.error = stderr.trim().split("\n").slice(-5).join("\n")
       if (!result.ok && renderer) {
         // The reason a run failed is the whole value of the log at that moment.
-        renderer.note(c(ANSI.red, `✗ exit ${result.exitCode}${result.error ? `: ${result.error.split("\n")[0]}` : ""}`))
+        renderer.error(`✗ exit ${result.exitCode}${result.error ? `: ${result.error.split("\n")[0]}` : ""}`)
       }
       result.durationMs = Date.now() - started
       renderer?.summary({

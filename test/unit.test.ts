@@ -1517,10 +1517,9 @@ echo '{"type":"step_finish","part":{"cost":0,"tokens":{"input":1,"output":1}}}'
 
 // ------------------------------------------------- colour in the Actions log
 
-// GitHub's log viewer prints an escape sequence as literal `^[[90m` text, so a
-// coloured log is worse there than a plain one. The action always runs in
-// `github` mode, and relying on NO_COLOR to have been set put the codes in every
-// live run.
+// The log viewer in Actions renders ANSI, so colour is kept there and only an
+// explicit NO_COLOR turns it off. The markers and gutters still carry the
+// structure when the text is copied out of the browser without colour.
 test("the github renderer groups steps and keeps colour", async () => {
   const { createRenderer } = await import("../dist/runner.js")
   let buffer = ""
@@ -1532,14 +1531,34 @@ test("the github renderer groups steps and keeps colour", async () => {
   renderer.thinking("the reason for the call")
   renderer.note("a note")
   renderer.toolOutput("output line")
+  renderer.error("the run failed")
   renderer.summary({ cost: 0.001, tokens: { input: 10, output: 5 }, durationMs: 1000, tools: 1 })
   renderer.close()
 
   assert.ok(buffer.includes("::group::step 1"), "steps are foldable groups")
   assert.ok(buffer.includes("::endgroup::"), "the step group is closed")
   assert.ok(buffer.includes("💭"), "reasoning has a marker even without colour")
+  assert.ok(buffer.includes("::error::the run failed"), "a failure is an annotation")
   // GitHub renders ANSI in its log viewer; NO_COLOR is the only opt-out.
   if (process.env.NO_COLOR === undefined) {
     assert.ok(/\x1b\[/.test(buffer), `expected colour in the github log: ${JSON.stringify(buffer.slice(0, 160))}`)
   }
+})
+
+test("a directory tree is summarised into paths", async () => {
+  const { summarizeJson } = await import("../dist/runner.js")
+  const tree = summarizeJson(
+    JSON.stringify([
+      {
+        name: "src",
+        type: "directory",
+        children: [
+          { name: "app.ts", type: "file" },
+          { name: "lib", type: "directory", children: [{ name: "io.ts", type: "file" }] },
+        ],
+      },
+    ]),
+  )
+  assert.deepEqual(tree, ["src/", "src/app.ts", "src/lib/", "src/lib/io.ts"])
+  assert.equal(summarizeJson("not json"), null)
 })
