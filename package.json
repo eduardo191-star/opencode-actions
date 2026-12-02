@@ -1,7 +1,7 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
   "name": "@eduardo191labs/opencode-actions",
-  "version": "0.4.4",
+  "version": "0.4.5",
   "description": "GitHub Copilot-equivalent bot for OpenCode: PRs, reviews, issues, workflow autofix, MCP tools and comment commands.",
   "type": "module",
   "license": "MIT",
@@ -21,17 +21,12 @@
   ],
   "bin": {
     "opencode-actions": "dist/cli.js",
-    "opencode-actions-mcp": "dist/mcp-server.js",
     "opencode-actions-install": "dist/install.js"
   },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
-    },
-    "./mcp": {
-      "types": "./dist/mcp-server.d.ts",
-      "import": "./dist/mcp-server.js"
     }
   },
   "files": [

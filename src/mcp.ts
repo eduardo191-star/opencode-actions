@@ -1,19 +1,15 @@
 /**
- * The MCP servers the bot connects by default, and every tool they expose.
+ * The MCP servers the bot connects by default.
  *
- * A coding agent without a filesystem tool reads files one at a time, through
- * `read`, and a reverse-engineering session touches hundreds of binaries, hex
- * dumps and extracted keys. The same is true of a plan: a long task that keeps
- * its state in the conversation loses it on every compaction.
+ * A long task that keeps its state in the conversation loses it on every
+ * compaction, so the reasoning scratchpad and the memory file stay.
+ *
+ * There is no GitHub server and no filesystem server. Both could reach beyond
+ * the work branch — the GitHub one through the API, the filesystem one through a
+ * second, ungated route to the checkout — and a run must not read or change
+ * another issue's branch. The agent uses the tools this package gates for it.
  *
  * Every value here was read off the shipped package or the schema, not guessed:
- *
- *   @modelcontextprotocol/server-filesystem@2.4.1
- *     bin: mcp-server-filesystem
- *     usage: [--transport stdio|streamable-http] [--read-only] [--confine-roots]
- *            [--read-only-dir <dir>]... [allowed-directory] [additional...]
- *     At least one directory is required, or the server exits with
- *     "None of the specified directories are accessible".
  *
  *   @modelcontextprotocol/server-sequential-thinking@2.2.0
  *     bin: mcp-server-sequential-thinking — no arguments.
@@ -48,7 +44,7 @@ export interface McpServer {
  */
 /** The names the default servers register under. */
 export function defaultMcpServerNames(): Record<string, true> {
-  return { github: true, filesystem: true, thinking: true, memory: true }
+  return { thinking: true, memory: true }
 }
 
 /**
@@ -60,20 +56,11 @@ export function defaultMcpServerNames(): Record<string, true> {
  * that "failed to connect".
  */
 export const MCP_PACKAGES = {
-  filesystem: "@modelcontextprotocol/server-filesystem@2.4.1",
   thinking: "@modelcontextprotocol/server-sequential-thinking@2.2.0",
   memory: "@modelcontextprotocol/server-memory@2.2.2",
 } as const
 
-/**
- * The defaults.
- *
- * `--read-only` on the filesystem server is the whole point of the flag being
- * conditional. The agent already has `edit`/`write` gated by the bot's GitHub
- * permissions; a second, ungated path to the same files would make that gate
- * decorative. A task that may write uses its own tools, which the orchestrator
- * can see and commit, rather than a server it cannot audit.
- */
+/** The defaults: a reasoning scratchpad and a memory file, nothing else. */
 export function defaultMcpServers(
   workspace: string,
   options: { installed?: boolean; stateDir?: string } = {},
@@ -92,26 +79,7 @@ export function defaultMcpServers(
       ? ["npx", "-y", pkg]
       : ["node", `${stateDir}/node_modules/${pkg.replace(/@[0-9][^/]*$/, "")}/dist/index.js`]
 
-  const filesystem: McpServer = {
-    type: "local",
-    command: [
-      ...launcher(MCP_PACKAGES.filesystem),
-      "--transport",
-      "stdio",
-      // No `--read-only`: the server is mounted for reading *and* writing. The
-      // writes are gated by the permission ruleset by tool name, so a review
-      // gets the same server and is still unable to change a file.
-      // The directory argument the server requires. Without it the process
-      // exits with "None of the specified directories are accessible" and the
-      // tools never appear.
-      workspace,
-    ],
-    disabled: false,
-    codemode: false,
-  }
-
   return {
-    filesystem,
     thinking: {
       type: "local",
       command: launcher(MCP_PACKAGES.thinking),
@@ -136,9 +104,10 @@ export function defaultMcpServers(
 /**
  * Merge the defaults with whatever the configuration asked for.
  *
- * A configured server of the same name replaces the default — that is how a
- * repository points `filesystem` somewhere else, or turns one off. Anything else
- * is added alongside.
+ * A configured server of the same name replaces the default, and anything else
+ * is added alongside. The GitHub and filesystem servers are removed afterwards
+ * in `compileConfig`: they can reach another branch, and a run only works on its
+ * own.
  */
 export function mergeMcpServers(
   configured: Record<string, unknown> | undefined,
@@ -159,7 +128,7 @@ export function mergeMcpServers(
   return merged
 }
 
-/** The directories the memory and filesystem servers need to exist. */
+/** The directories the memory server needs to exist. */
 export function mcpDirectories(workspace: string): string[] {
   return [`${workspace}/.opencode`]
 }

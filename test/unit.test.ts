@@ -129,14 +129,12 @@ test("review mode can never edit, even with push_pr_branch allowed", () => {
 test("autofix mode may edit when the bot may push to the PR branch", () => {
   const rules = buildPermissionRules(DEFAULT_CONFIG, "autofix")
   assert.equal(toolEffect(rules, "edit"), "allow")
-  assert.equal(toolEffect(rules, "filesystem_write_file"), "allow")
 })
 
 test("denying push_pr_branch removes edit access in autofix mode", () => {
   const config = mergeConfig(DEFAULT_CONFIG, { bot: { permissions: { push_pr_branch: "deny" } } })
   const rules = buildPermissionRules(config, "autofix")
   assert.equal(toolEffect(rules, "edit"), "deny")
-  assert.equal(toolEffect(rules, "filesystem_write_file"), "deny")
 })
 
 test("workflow and secret files stay blocked by default", () => {
@@ -203,20 +201,30 @@ test("the review agent has no way to write, by construction", () => {
   assert.equal(write.at(-1)!.effect, "allow")
 })
 
-test("the GitHub MCP server is wired for the agent to act", () => {
+// Both servers could reach past the work branch — the GitHub one through the
+// API, the filesystem one through a second route to the checkout. A run only
+// works on its own branch, so neither is wired, not even when a config asks.
+test("the GitHub and filesystem MCP servers are not wired", () => {
   const { content } = compileConfig(DEFAULT_CONFIG, { mode: "commands" })
-  const github = (content.mcp as any).servers.github
-  assert.equal(github.type, "local")
-  assert.equal(github.enabled, true)
-  assert.ok(github.command[1].endsWith("mcp-server.js"), "points at this package's server")
+  const servers = (content.mcp as any).servers
+  assert.equal(servers.github, undefined)
+  assert.equal(servers.filesystem, undefined)
+  assert.ok(servers.thinking, "the reasoning scratchpad stays")
+  assert.ok(servers.memory, "the memory file stays")
+
+  const asked = mergeConfig(DEFAULT_CONFIG, {
+    opencode: { mcp: { servers: { github: { type: "local", command: ["gh-mcp"] } } } } as any,
+  })
+  const compiled = compileConfig(asked, { mode: "implement" })
+  assert.equal((compiled.content.mcp as any).servers.github, undefined, "a configured server cannot bring it back")
 })
 
 test("a flat mcp map is rewritten into the shape OpenCode expects", () => {
   const config = mergeConfig(DEFAULT_CONFIG, {
-    opencode: { mcp: { github: { type: "local", command: ["gh-mcp"] } } } as any,
+    opencode: { mcp: { custom: { type: "local", command: ["custom-mcp"] } } } as any,
   })
   const { content, warnings } = compileConfig(config, { mode: "review" })
-  assert.deepEqual((content.mcp as any).servers.github.command, ["gh-mcp"])
+  assert.deepEqual((content.mcp as any).servers.custom.command, ["custom-mcp"])
   assert.ok(warnings.some((warning) => warning.includes("wrapped flat server map")))
 })
 
@@ -955,15 +963,10 @@ test("the default MCP servers are launched the way the packages expect", async (
   const { defaultMcpServers } = await import("../dist/mcp.js")
   const servers = defaultMcpServers("/work/repo", { installed: true, stateDir: "/state" })
 
-  // The directory argument is not optional: without it the shipped server exits
-  // with "None of the specified directories are accessible" and no tool appears.
-  const filesystem = servers.filesystem.command
-  assert.equal(filesystem.at(-1), "/work/repo", "filesystem needs the workspace as its directory")
-  assert.ok(!filesystem.includes("--read-only"), "filesystem is mounted for reading and writing")
-  assert.ok(filesystem[0] === "node", "runs the installed binary, not a download")
-
-  // Installed outside the checkout, so nothing the agent writes can be committed.
-  assert.ok(!filesystem[1].includes("/work/repo"), filesystem[1])
+  // Only the scratchpad and the memory file remain: no server may reach a
+  // branch other than the one the run owns.
+  assert.equal((servers as any).filesystem, undefined)
+  assert.equal((servers as any).github, undefined)
 
   // The memory graph goes outside the package directory, where a cache clear
   // cannot delete it.
@@ -992,10 +995,10 @@ test("every MCP server's tools are reachable from the ruleset", async () => {
     return matched.at(-1)?.effect === "allow"
   }
 
-  assert.ok(allows("filesystem_read_multiple_files"))
   assert.ok(allows("thinking_sequentialthinking"))
   assert.ok(allows("memory_create_entities"))
-  assert.ok(allows("github_create_pull_request"))
+  assert.ok(!allows("github_create_pull_request"), "the GitHub server is not wired")
+  assert.ok(!allows("filesystem_read_multiple_files"), "the filesystem server is not wired")
   assert.ok(allows("execute"), "Code Mode is how MCP tools are reached by default")
 
   // The catch-all still refuses anything nobody named.
@@ -1393,6 +1396,95 @@ test("the agent can push without the token landing in the repository config", as
   assert.match(config, /helper = "!f()/)
   assert.match(config, /GITHUB_TOKEN/, "the helper reads the token at push time")
   assert.ok(!config.includes("secret-token-value"), "the token is not written to disk")
+})
+
+// A fetch that fails leaves the previous branch in the shared `FETCH_HEAD`, and
+// the next `checkout -B <branch> FETCH_HEAD` would then seed this issue's branch
+// with another issue's work. Fetching into an explicit remote-tracking ref and
+// checking that out is what keeps one issue's files off another's branch.
+test("a branch is checked out from its own ref, never from a stale FETCH_HEAD", async () => {
+  const { checkoutRemoteBranch } = await import("../dist/git.js")
+  const { execFileSync } = await import("node:child_process")
+  const { existsSync, mkdtempSync, writeFileSync } = await import("node:fs")
+  const { join } = await import("node:path")
+  const { tmpdir } = await import("node:os")
+
+  const root = mkdtempSync(join(tmpdir(), "oc-ref-"))
+  const bare = join(root, "origin.git")
+  const seed = join(root, "seed")
+  const work = join(root, "work")
+  const run = (args: string[], cwd: string) => execFileSync("git", args, { cwd, stdio: "pipe" }).toString().trim()
+
+  run(["init", "--bare", "-q", bare], root)
+  run(["clone", "-q", bare, seed], root)
+  run(["config", "user.email", "a@b"], seed)
+  run(["config", "user.name", "a"], seed)
+  writeFileSync(join(seed, "main.txt"), "main\n")
+  run(["add", "-A"], seed); run(["commit", "-qm", "main"], seed)
+  run(["branch", "-M", "main"], seed)
+  run(["checkout", "-qb", "issue-1"], seed)
+  writeFileSync(join(seed, "one.txt"), "first issue\n")
+  run(["add", "-A"], seed); run(["commit", "-qm", "issue one"], seed)
+  run(["push", "-q", "origin", "main", "issue-1"], seed)
+  run(["checkout", "-qb", "issue-2", "main"], seed)
+  writeFileSync(join(seed, "two.txt"), "second issue\n")
+  run(["add", "-A"], seed); run(["commit", "-qm", "issue two"], seed)
+  run(["push", "-q", "origin", "issue-2"], seed)
+
+  run(["clone", "-q", "-b", "main", bare, work], root)
+  // Leave issue-1's head in FETCH_HEAD, the state that used to poison the next
+  // checkout, and then fail a fetch of a ref that does not exist.
+  run(["fetch", "-q", "origin", "issue-1"], work)
+
+  assert.equal(await checkoutRemoteBranch(work, "missing"), false)
+  assert.equal(run(["rev-parse", "--abbrev-ref", "HEAD"], work), "main")
+
+  assert.equal(await checkoutRemoteBranch(work, "issue-2"), true)
+  assert.ok(existsSync(join(work, "two.txt")), "issue-2's own file is there")
+  assert.ok(!existsSync(join(work, "one.txt")), "issue-1's file is not carried over")
+})
+
+// A prompt is not a boundary. The guard is what stops a model that has seen
+// another branch name from checking it out or pushing over it.
+test("the branch guard refuses another branch and allows only this one", async () => {
+  const { guardBranch, installGitGuard } = await import("../dist/git-guard.js")
+  const { execFileSync } = await import("node:child_process")
+  const { mkdtempSync, writeFileSync } = await import("node:fs")
+  const { join } = await import("node:path")
+  const { tmpdir } = await import("node:os")
+
+  const root = mkdtempSync(join(tmpdir(), "oc-guard-"))
+  const run = (args: string[], cwd: string) => execFileSync("git", args, { cwd, stdio: "pipe" }).toString().trim()
+  run(["init", "-q", root], root)
+  run(["config", "user.email", "a@b"], root)
+  run(["config", "user.name", "a"], root)
+  writeFileSync(join(root, "f.txt"), "x\n")
+  run(["add", "-A"], root); run(["commit", "-qm", "one"], root)
+  run(["branch", "-M", "opencode/issue-7-x"], root)
+
+  await guardBranch(root, "opencode/issue-7-x")
+  assert.equal(run(["config", "remote.origin.fetch"], root), "+refs/heads/opencode/issue-7-x:refs/remotes/origin/opencode/issue-7-x")
+  assert.equal(run(["config", "push.default"], root), "current")
+
+  // The pre-push hook sees every ref on stdin and refuses anything but ours.
+  const hook = join(root, ".git", "hooks", "pre-push")
+  const { spawnSync } = await import("node:child_process")
+  const bad = spawnSync(hook, [], { input: "refs/heads/opencode/issue-7-x a refs/heads/main b\n", encoding: "utf8" })
+  assert.notEqual(bad.status, 0)
+  assert.match(bad.stderr, /push refused/)
+  const good = spawnSync(hook, [], { input: "refs/heads/opencode/issue-7-x a refs/heads/opencode/issue-7-x b\n", encoding: "utf8" })
+  assert.equal(good.status, 0)
+
+  // The PATH wrapper refuses the commands that would move to another branch.
+  const dir = await installGitGuard(join(root, "bin"), "opencode/issue-7-x")
+  assert.ok(dir)
+  const wrapper = join(dir!, "git")
+  const denied = spawnSync(process.execPath, [wrapper, "checkout", "main"], { cwd: root, encoding: "utf8" })
+  assert.notEqual(denied.status, 0)
+  assert.match(denied.stderr, /not available/)
+  const pushMain = spawnSync(process.execPath, [wrapper, "push", "origin", "main"], { cwd: root, encoding: "utf8" })
+  assert.notEqual(pushMain.status, 0)
+  assert.match(pushMain.stderr, /not this run's branch/)
 })
 
 // The implementation used to run one agent for the issue and a second one on the

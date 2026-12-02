@@ -194,6 +194,24 @@ export async function configureIdentity(cwd: string, config: BotConfig) {
 }
 
 /**
+ * Put the workspace on `branch`, exactly as the remote has it.
+ *
+ * `FETCH_HEAD` is a single slot shared by every fetch in the workspace. A fetch
+ * that fails — the usual race just after `createRef`, before the new ref is
+ * visible — leaves the *previous* branch's head there, and a `checkout -B <new>
+ * FETCH_HEAD` then starts the new issue's branch from another issue's work. That
+ * is how one branch ends up carrying a different issue's files. Fetching into an
+ * explicit remote-tracking ref and checking that out has no such slot to go
+ * stale; a failure returns false and the caller can refuse to continue.
+ */
+export async function checkoutRemoteBranch(cwd: string, branch: string): Promise<boolean> {
+  const fetched = await git(cwd, ["fetch", "origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`, "--depth", "1"])
+  if (fetched.code !== 0) return false
+  const checked = await git(cwd, ["checkout", "-B", branch, `refs/remotes/origin/${branch}`])
+  return checked.code === 0
+}
+
+/**
  * Let the agent push the commits it makes itself.
  *
  * The checkout sets `persist-credentials: false`, so `git push` from the agent's

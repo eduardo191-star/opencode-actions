@@ -13,7 +13,6 @@ mkdir -p "$STATE"
 cd "$STATE"
 echo '{"name":"opencode-state","private":true}' > package.json
 npm install --no-audit --no-fund --silent --loglevel=error \
-  @modelcontextprotocol/server-filesystem@2.4.1 \
   @modelcontextprotocol/server-sequential-thinking@2.2.0 \
   @modelcontextprotocol/server-memory@2.2.2
 

@@ -4,6 +4,7 @@ import { existsSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { unattendedEnv, workRoot } from "./paths.js"
+import { installGitGuard } from "./git-guard.js"
 import type { TraceEvent } from "./protocol.js"
 
 export interface RunOptions {
@@ -480,6 +481,14 @@ export async function runOpencode(options: RunOptions): Promise<RunResult> {
   // Keep the run quiet, reproducible and unable to wait on a terminal.
   Object.assign(env, unattendedEnv())
   env.OPENCODE_CONFIG_CONTENT = JSON.stringify(options.config ?? {})
+
+  // The agent commits and pushes its own work, so git has to know which branch
+  // is allowed. The guard is only on the child's PATH: the bot's own git calls
+  // still see every branch.
+  if (env.OPENCODE_WORK_BRANCH) {
+    const guard = await installGitGuard(join(env.RUNNER_TEMP || tmpdir(), "opencode-git-guard"), env.OPENCODE_WORK_BRANCH)
+    if (guard) env.PATH = `${guard}:${env.PATH ?? ""}`
+  }
 
   const args = ["run", "--format", "json"]
   // `--thinking` is what makes the reasoning blocks appear in the stream at all;

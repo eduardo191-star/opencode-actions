@@ -30,7 +30,8 @@ import {
   type Finding,
   type ReviewResult,
 } from "./format.js"
-import { assertBranchWrites, assertWorkflowWrites, checkoutPullBranch, collectWork, commitAll, configureIdentity, enableAgentPush, git, isGeneratedArtifact, push, PushRejected, pushViaApi, sanitize, state } from "./git.js"
+import { assertBranchWrites, assertWorkflowWrites, checkoutPullBranch, checkoutRemoteBranch, collectWork, commitAll, configureIdentity, enableAgentPush, git, isGeneratedArtifact, push, PushRejected, pushViaApi, sanitize, state } from "./git.js"
+import { guardBranch } from "./git-guard.js"
 import { helpText, canRun, parseInvocation, type ActorContext } from "./commands.js"
 import { ensureBranch, findPullForBranch, implementIssue, issueFromText, prepareWork, workBranch, type PreparedWork } from "./implement.js"
 import { closeLinkedIssues, commentMerge, mergeWithReason, react, REACTIONS, subjectFor } from "./signals.js"
@@ -336,12 +337,13 @@ export async function handleIssue(
   }
 
   // The first pass must read the branch that will carry the change, not the
-  // default branch the runner checked out. Otherwise the agent reasons about
-  // files that are not in its pull request, and its edits start from the wrong
-  // base until `implementIssue` switches branches after the fact.
+  // default branch the runner checked out. The fetch is by explicit ref: a
+  // failed fetch used to leave another branch in `FETCH_HEAD`, so this issue's
+  // branch could start from a different issue's work.
   if (prepared) {
-    await git(ctx.workspace, ["fetch", "origin", prepared.branch, "--depth", "1"]).catch(() => null)
-    await git(ctx.workspace, ["checkout", "-B", prepared.branch, "FETCH_HEAD"]).catch(() => null)
+    if (!(await checkoutRemoteBranch(ctx.workspace, prepared.branch))) {
+      ctx.log(`could not read ${prepared.branch} from origin; the agent will start from the current tree`)
+    }
   }
 
   // One agent per implementation. It receives the branch, writes the change and
@@ -753,8 +755,9 @@ export async function handleComment(
     })
     if (work && !("rejected" in work)) {
       prepared = work
-      await git(ctx.workspace, ["fetch", "origin", work.branch, "--depth", "1"]).catch(() => null)
-      await git(ctx.workspace, ["checkout", "-B", work.branch, "FETCH_HEAD"]).catch(() => null)
+      if (!(await checkoutRemoteBranch(ctx.workspace, work.branch))) {
+        ctx.log(`could not read ${work.branch} from origin; the agent will start from the current tree`)
+      }
     }
   }
   // A command that only explains must not be able to edit: its output is a
@@ -773,7 +776,18 @@ export async function handleComment(
       (prepared ? `\n\nWorking branch: \`${prepared.branch}\` (base \`${prepared.base}\`), already checked out.` : ""),
   })
 
-  const result = await runWithPrompt(ctx, mode, prompt, compiled.content, overrides)
+  let result: Awaited<ReturnType<typeof runWithPrompt>>
+  const previousBranch = process.env.OPENCODE_WORK_BRANCH
+  if (prepared) {
+    await guardBranch(ctx.workspace, prepared.branch)
+    process.env.OPENCODE_WORK_BRANCH = prepared.branch
+  }
+  try {
+    result = await runWithPrompt(ctx, mode, prompt, compiled.content, overrides)
+  } finally {
+    if (previousBranch === undefined) delete process.env.OPENCODE_WORK_BRANCH
+    else process.env.OPENCODE_WORK_BRANCH = previousBranch
+  }
 
   // Commit before commenting: the comment is the receipt for the work, and a
   // receipt that arrives before the commit can describe a push that then fails.
@@ -850,9 +864,8 @@ async function commitCommandWork(
   const expected = preparedWork?.branch ?? null
   if (expected && on && on !== expected && on !== "HEAD") {
     ctx.log(`${command}: the agent left the working branch (on ${on}, expected ${expected}); switching back before committing`)
-    await git(ctx.workspace, ["checkout", "-B", expected, "FETCH_HEAD"]).catch(async () => {
-      await git(ctx.workspace, ["checkout", expected]).catch(() => null)
-    })
+    const restored = await checkoutRemoteBranch(ctx.workspace, expected)
+    if (!restored) await git(ctx.workspace, ["checkout", expected]).catch(() => null)
   }
   const onBranch = expected ? (await git(ctx.workspace, ["rev-parse", "--abbrev-ref", "HEAD"]).then((r) => r.stdout.trim()).catch(() => "")) : on
   if (expected && onBranch !== expected) {
@@ -1219,7 +1232,16 @@ force-push and never touch another branch. If the push is refused, say so in
 
   await configureIdentity(ctx.workspace, config)
   await enableAgentPush(ctx.workspace)
-  const result = await runWithPrompt(ctx, "implement", prompt, compiled.content, overrides)
+  await guardBranch(ctx.workspace, branch)
+  const previousBranch = process.env.OPENCODE_WORK_BRANCH
+  process.env.OPENCODE_WORK_BRANCH = branch
+  let result: Awaited<ReturnType<typeof runWithPrompt>>
+  try {
+    result = await runWithPrompt(ctx, "implement", prompt, compiled.content, overrides)
+  } finally {
+    if (previousBranch === undefined) delete process.env.OPENCODE_WORK_BRANCH
+    else process.env.OPENCODE_WORK_BRANCH = previousBranch
+  }
 
   // The agent delivered its own commit, so nothing is collapsed or re-committed
   // here: rewriting the commit it pushed would make this push a non-fast-forward.

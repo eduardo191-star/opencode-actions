@@ -1,11 +1,12 @@
 /**
- * The tools this bot may use: OpenCode's own, the GitHub ones this package adds,
- * and every tool of every MCP server it connects.
+ * The tools this bot may use: OpenCode's own and every tool of the MCP servers
+ * it connects. There is no GitHub tool surface: the bot reaches GitHub through
+ * its own API client, and a tool that could touch another branch has no place
+ * in a run that owns one branch.
  *
  * The names come from the source, not from memory:
  *
  *   packages/core/src/tool/plugin/*.ts   OpenCode's built-in tools
- *   src/mcp-server.ts                    the GitHub tools this package adds
  *   the shipped MCP packages             `<server>_<tool>` for each one
  *
  * That matters because the permission ruleset is last-match-wins: a tool nobody
@@ -58,46 +59,8 @@ export const OPENCODE_TOOLS = [
   "list_mcp_events",
 ] as const
 
-/** The GitHub tools `src/mcp-server.ts` registers. */
-export const GITHUB_TOOLS = [
-  "github_comment",
-  "github_create_issue",
-  "github_create_pull_request",
-  "github_create_review",
-  "github_get_issue",
-  "github_get_pull_request",
-  "github_list_files",
-  "github_merge_pull_request",
-  "github_read_file",
-  "github_search_issues",
-  "github_update_issue",
-  "github_workflow_logs",
-  "bot_permissions",
-] as const
-
 /** Every tool of every MCP server, by the name its tools are called. */
 export const MCP_TOOLS: Record<string, readonly string[]> = {
-  filesystem: [
-    "filesystem_read_file",
-    "filesystem_read_text_file",
-    "filesystem_read_media_file",
-    "filesystem_read_multiple_files",
-    "filesystem_list_directory",
-    "filesystem_list_directory_with_sizes",
-    "filesystem_directory_tree",
-    "filesystem_search_files",
-    "filesystem_get_file_info",
-    "filesystem_list_allowed_directories",
-    // Reading and writing. The server is launched without `--read-only`, so a
-    // task that may write can create and edit through it; the writes are also
-    // gated below, because a review must not be able to.
-    "filesystem_write_file",
-    "filesystem_append_file",
-    "filesystem_edit_file",
-    "filesystem_create_directory",
-    "filesystem_move_file",
-    "filesystem_copy_file",
-  ],
   thinking: ["thinking_sequentialthinking"],
   memory: [
     "memory_create_entities",
@@ -119,8 +82,7 @@ export const MCP_TOOLS: Record<string, readonly string[]> = {
  *
  * `memory_*` belongs here even though it writes a graph outside the checkout:
  * a review that records observations has left a side effect on the machine, and
- * "the review never wrote anything" is only true when it covers this too. The
- * filesystem server's writers are here for the obvious reason.
+ * "the review never wrote anything" is only true when it covers this too.
  *
  * The list is exhaustive by intent: `test/unit.test.ts` fails if a tool that
  * changes state is missing, so adding a server cannot silently widen what a
@@ -130,12 +92,6 @@ export const WRITE_TOOLS = [
   "write",
   "edit",
   "patch",
-  "filesystem_write_file",
-  "filesystem_append_file",
-  "filesystem_edit_file",
-  "filesystem_create_directory",
-  "filesystem_move_file",
-  "filesystem_copy_file",
   "memory_create_entities",
   "memory_create_relations",
   "memory_add_observations",
@@ -146,5 +102,5 @@ export const WRITE_TOOLS = [
 
 /** Every tool name, so a test can assert none was forgotten. */
 export function allToolNames(): string[] {
-  return [...new Set<string>([...OPENCODE_TOOLS, ...GITHUB_TOOLS, ...Object.values(MCP_TOOLS).flat()])]
+  return [...new Set<string>([...OPENCODE_TOOLS, ...Object.values(MCP_TOOLS).flat()])]
 }

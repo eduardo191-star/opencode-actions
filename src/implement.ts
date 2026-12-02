@@ -15,7 +15,8 @@
 
 import { compileConfig } from "./compile.js"
 import { bot as botLayer, feature, permission, type BotConfig } from "./config.js"
-import { assertBranchWrites, assertWorkflowWrites, commitAll, configureIdentity, enableAgentPush, git, push, PushRejected, pushViaApi, state, withSkipCi } from "./git.js"
+import { assertBranchWrites, assertWorkflowWrites, checkoutRemoteBranch, commitAll, configureIdentity, enableAgentPush, git, push, PushRejected, pushViaApi, state, withSkipCi } from "./git.js"
+import { guardBranch } from "./git-guard.js"
 import type { GitHub, RepoRef } from "./github.js"
 
 export interface WorkBranch {
@@ -141,11 +142,13 @@ export async function implementIssue(ctx: {
   else ctx.log(`working on ${branch}; no pull request could be opened`)
 
   // Work on the branch the pull request points at, not on the default branch the
-  // runner checked out. Without this the agent edits a tree that is one commit
-  // behind the branch it is about to push to, and the first commit appears to
-  // undo whatever landed there between the two runs.
-  await git(ctx.workspace, ["fetch", "origin", branch, "--depth", "1"]).catch(() => null)
-  await git(ctx.workspace, ["checkout", "-B", branch, "FETCH_HEAD"]).catch(() => null)
+  // runner checked out. The ref is fetched by name (not FETCH_HEAD, which can
+  // still hold another branch after a failed fetch) so the tree this pass reads
+  // is this issue's work and nothing else's. If it cannot be read, the pass
+  // stops instead of committing another branch's files under this issue.
+  if (!(await checkoutRemoteBranch(ctx.workspace, branch))) {
+    throw new Error(`could not read ${branch} from origin; refusing to build this pass on another branch's tree`)
+  }
 
   // The baseline for "what did this pass change" is where the branch was when the
   // pass started — not the default branch. Collapsing against `base` runs
@@ -164,7 +167,18 @@ export async function implementIssue(ctx: {
   // twice.
   await configureIdentity(ctx.workspace, config)
   await enableAgentPush(ctx.workspace)
-  const result = await run(prompt)
+  // Hooks and a PATH guard: the agent is told to stay on this branch, and this
+  // makes it true even when the model reaches for `checkout` or `push main`.
+  await guardBranch(ctx.workspace, branch)
+  const previousBranch = process.env.OPENCODE_WORK_BRANCH
+  process.env.OPENCODE_WORK_BRANCH = branch
+  let result: Awaited<ReturnType<typeof run>>
+  try {
+    result = await run(prompt)
+  } finally {
+    if (previousBranch === undefined) delete process.env.OPENCODE_WORK_BRANCH
+    else process.env.OPENCODE_WORK_BRANCH = previousBranch
+  }
 
   // `state`, not `collectWork`: collapsing the agent's commits would rewind and
   // re-commit history it has already pushed, and the push that followed would be
@@ -394,16 +408,17 @@ export async function ensureBranch(
     // Fetched without `--depth`: a shallow fetch of the branch has no history in
     // common with the local commits, and `rebase` then cannot find a merge base
     // and refuses. The branch is small — it is one issue's work.
-    const fetched = await git(workspace, ["fetch", "origin", branch])
+    const fetched = await git(workspace, ["fetch", "origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`])
     if (fetched.code === 0) {
+      const tip = `refs/remotes/origin/${branch}`
       // The commit just made is the change; the branch is the ground it lands on.
       // A conflict is between two people's edits to the same lines, and in that
       // case this change is the newer intent, so it wins the hunk: `-X theirs`
       // during a rebase means "the commit being replayed", which is ours.
-      let rebased = await git(workspace, ["rebase", "FETCH_HEAD"])
+      let rebased = await git(workspace, ["rebase", tip])
       if (rebased.code !== 0) {
         await git(workspace, ["rebase", "--abort"]).catch(() => null)
-        rebased = await git(workspace, ["rebase", "-X", "theirs", "FETCH_HEAD"])
+        rebased = await git(workspace, ["rebase", "-X", "theirs", tip])
       }
       if (rebased.code !== 0) {
         // Leave the branch alone rather than force a tree over it. The push below

@@ -1,10 +1,8 @@
-import { dirname, join } from "node:path"
-import { fileURLToPath } from "node:url"
 import type { BotConfig } from "./config.js"
 import { permission, feature } from "./config.js"
 import { REVIEW_SCHEMA } from "./prompts.js"
 import { defaultMcpServerNames, mergeMcpServers } from "./mcp.js"
-import { GITHUB_TOOLS, MCP_TOOLS, OPENCODE_TOOLS, WRITE_TOOLS } from "./tools.js"
+import { MCP_TOOLS, OPENCODE_TOOLS, WRITE_TOOLS } from "./tools.js"
 
 export interface CompiledConfig {
   /** Object serialized into OPENCODE_CONFIG_CONTENT. */
@@ -155,34 +153,16 @@ export function compileConfig(
     warnings.push("mcp: wrapped flat server map into { servers: ... } to match the OpenCode schema.")
   }
 
-  // The GitHub server, wired by default. It is what lets the agent actually act
-  // — read a pull request, reply in a thread, edit a description, close an
-  // issue, open a pull request — instead of describing the action in prose and
-  // leaving the orchestrator to guess what it meant.
-  //
-  // The command points at this package's own entry point rather than an `npx`
-  // of a version string: no network at agent startup, and the tools always match
-  // the code that compiled this config.
   // The defaults come first, so a repository's own server of the same name wins
-  // and its extra servers are added beside them. A run gets a filesystem, a
-  // reasoning scratchpad and a memory file without asking for any of it: a
-  // coding agent that can only read one file at a time is a slower, poorer one.
+  // and its extra servers are added beside them. The GitHub and filesystem
+  // servers are dropped even when a configuration asks for them: either one can
+  // read or change a branch other than this run's, and this run has no business
+  // outside its own. The agent reaches GitHub through the bot, and the checkout
+  // through the gated `read`/`write`/`edit` tools.
   const workspace = options.workspace ?? process.env.GITHUB_WORKSPACE ?? process.cwd()
   const servers: Record<string, any> = { ...mergeMcpServers(oc.mcp?.servers, workspace) }
-  if (servers.github === undefined) {
-    servers.github = {
-      type: "local",
-      command: [process.execPath, mcpEntryPoint()],
-      enabled: true,
-      environment: {
-        // The server re-checks every permission itself, but it still needs to
-        // authenticate. Only names are passed; the values stay in the workflow.
-        GITHUB_TOKEN: "{env:GITHUB_TOKEN}",
-        GITHUB_REPOSITORY: "{env:GITHUB_REPOSITORY}",
-        OPENCODE_ACTIONS_CONFIG: "{env:OPENCODE_ACTIONS_CONFIG}",
-      },
-    }
-  }
+  delete servers.github
+  delete servers.filesystem
   oc.mcp = { ...(oc.mcp ?? {}), servers }
 
   // ------------------------------------------------------------ CI hardening
@@ -289,16 +269,6 @@ export function agentForMode(mode: TaskMode, config?: BotConfig): string {
 /** A user-defined agent of the same name is theirs; do not overwrite it. */
 function isPreservedAgent(agent: Record<string, unknown>): boolean {
   return typeof agent.system === "string" && typeof agent.description === "string" && !agent.model
-}
-
-/**
- * The compiled MCP server that ships beside this file.
- *
- * `dist/mcp-server.js` sits next to `dist/compile.js`, so the path is stable
- * whether the package is installed from npm or run from the action's checkout.
- */
-function mcpEntryPoint(): string {
-  return join(dirname(fileURLToPath(import.meta.url)), "mcp-server.js")
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -426,7 +396,6 @@ export function buildPermissionRules(
   // Every server's tools, named one by one. `execute` is Code Mode, which owns
   // the wrapper MCP tools travel through; the resource and event pairs are part
   // of the same surface.
-  allow(GITHUB_TOOLS)
   allow(OPENCODE_TOOLS.includes("execute") ? ["execute"] : [])
   allow(["list_mcp_resources", "read_mcp_resource", "list_mcp_events"])
 
@@ -453,7 +422,6 @@ export function buildPermissionRules(
   if (editWorkflows !== "allow") {
     for (const pattern of ["**/.github/workflows/**", ".github/workflows/**"]) {
       rules.push({ action: "edit", resource: pattern, effect: "deny" })
-      rules.push({ action: "filesystem_write_file", resource: pattern, effect: "deny" })
     }
   }
 
