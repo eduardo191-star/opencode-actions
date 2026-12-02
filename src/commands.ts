@@ -60,11 +60,15 @@ export function parseCommand(body: string, config: BotConfig): CommandInvocation
 /**
  * Does a mention ask for a change to the code?
  *
- * Deliberately narrow: this is the difference between committing and answering,
- * so it matches the verbs people use to ask for work (`implementa`, `arregla`,
- * `añade`, `agrega`, `crea`) and not the ones used to ask a question
- * (`explica`, `por qué`, `qué hace`). Spanish and English, accent-insensitive,
- * because "añade" and "anade" are the same request.
+ * This used to be deliberately narrow, and the narrowness was the bug: an
+ * instruction phrased with a verb the list did not know ("aplica", "quita",
+ * "elimina") fell through to `answer`, which only comments. The run ended in
+ * seconds with no commit and no push, and looked like the bot ignoring the
+ * request. The list now covers the common change verbs, and `parseInvocation`
+ * defaults a non-question mention to `implement` anyway; this predicate is the
+ * fast path that also recognises a polite question wrapped around a verb, as
+ * in "¿puedes aplicar esto?". Spanish and English, accent-insensitive, because
+ * "añade" and "anade" are the same request.
  *
  * A false positive is affordable — the implementer reads the issue and reports
  * that nothing needs changing. A false negative is not: the request is answered
@@ -81,7 +85,7 @@ export function wantsCodeChange(text: string): boolean {
   // requests to act; only a question is not, and a question is short and starts
   // with an interrogative.
   const imperative =
-    /(^|\s)(implementa|implementar|implementalo|implementame|arregla|arreglar|arreglalo|corrige|corregir|corrigelo|soluciona|solucionalo|resuelve|resuelvelo|anade|anademe|agrega|agregale|crea|crealo|creame|escribe|escribelo|genera|generalo|refactoriza|migra|actualiza|modifica|cambia|cambialo|haz|realiza|desarrolla|busca|buscar|buscalo|descarga|descargar|descargalo|instala|instalar|instalalo|desencripta|desencriptar|desencriptalo|decrypt|descifra|descifrar|analiza|analizar|analizalo|depura|depurar|lanzar|lanza|lanza|ejecuta|ejecutar|prueba|probar|investiga|investigar|examina|examinar|comprueba|verifica|traduce|convierte|extrae|extraer|saca|empaqueta|publica|despliega|sube|envia|envíame|fix|implement|add|create|write|update|change|refactor|migrate|build|run|install|download|fetch|analyze|decrypt|extract|investigate|search|find|test|verify|check|deploy|publish|generate|write)(\b|$)/i.test(
+    /(^|\s)(implementa|implementar|implementalo|implementame|aplica|aplicar|aplicalo|aplicame|arregla|arreglar|arreglalo|corrige|corregir|corrigelo|soluciona|solucionalo|resuelve|resuelvelo|anade|anademe|agrega|agregale|crea|crealo|creame|escribe|escribelo|genera|generalo|refactoriza|migra|actualiza|actualizalo|modifica|modificalo|cambia|cambialo|haz|hazlo|realiza|desarrolla|busca|buscar|buscalo|descarga|descargar|descargalo|instala|instalar|instalalo|desencripta|desencriptar|desencriptalo|decrypt|descifra|descifrar|analiza|analizar|analizalo|depura|depurar|lanzar|lanza|ejecuta|ejecutar|prueba|probar|investiga|investigar|examina|examinar|comprueba|verifica|traduce|convierte|extrae|extraer|saca|empaqueta|publica|despliega|sube|envia|envíame|elimina|eliminar|eliminalo|quita|quitar|quitalo|borra|borrar|borralo|reemplaza|reemplazar|reemplazalo|sustituye|sustituir|pon|poner|ponlo|coloca|colocar|ajusta|ajustar|completa|completar|termina|terminar|renombra|renombrar|mueve|mover|copia|copiar|exporta|exportar|importa|importar|revierte|revertir|restaura|restaurar|apply|remove|delete|replace|set|put|make|finish|rename|move|copy|export|import|revert|restore|fix|implement|add|create|write|update|change|refactor|migrate|build|run|install|download|fetch|analyze|decrypt|extract|investigate|search|find|test|verify|check|deploy|publish|generate|write)(\b|$)/i.test(
       flat,
     )
   if (!imperative) return false
@@ -93,6 +97,39 @@ export function wantsCodeChange(text: string): boolean {
     flat,
   )
   return !asks
+}
+
+/**
+ * Does a mention ask a question rather than request work?
+ *
+ * A question is what `answer` is for. Everything else that is not a bare
+ * acknowledgement is a request: "@bot aplica las sugerencias" has to edit, even
+ * though "aplica" is not one of OpenCode's command words.
+ */
+export function looksLikeQuestion(text: string): boolean {
+  const flat = String(text ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .trim()
+    .toLowerCase()
+  if (!flat) return false
+  if (/[?¿]/.test(flat)) return true
+  return /^(que|como|cual|cuando|donde|por que|porque|quien|what|how|why|when|where|which|who|explain|explica|explicame|explicar|resume|resumir|describes?|describe)\b/.test(
+    flat,
+  )
+}
+
+/** "Thanks" is a mention, not an instruction to change the tree. */
+export function isAcknowledgement(text: string): boolean {
+  const flat = String(text ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .trim()
+    .toLowerCase()
+    .replace(/[.!]+$/, "")
+  return /^(ok|okay|vale|bien|genial|perfecto|gracias|muchas gracias|mil gracias|thanks|thank you|thx|great|cool|nice|awesome|done|listo)$/.test(
+    flat,
+  )
 }
 
 export function botHandles(config: BotConfig): string[] {
@@ -181,11 +218,14 @@ export function parseInvocation(body: string, config: BotConfig): CommandInvocat
       if (command) {
         const found = invocation(command, args, trimmed)
         if (found) return found
-        // A command in another language. "@bot implementa esto", "@bot corrige
-        // el parser": a person writes the verb of the task they want, not the
-        // English keyword the help text lists, and being answered with prose
-        // instead of a commit is the clearest way for the bot to look broken.
-        const quoted = wantsCodeChange(rest) ? invocation("implement", [rest], trimmed) : null
+      }
+      // A mention with prose is a request, not a chat message. An instruction
+      // whose verb nobody listed ("@bot aplica las sugerencias") used to become
+      // `answer`, which only comments: the run finished in seconds with no
+      // commit, which is indistinguishable from the bot ignoring the person.
+      // Questions and bare acknowledgements still go to `answer`.
+      if (wantsCodeChange(rest) || (!looksLikeQuestion(rest) && !isAcknowledgement(rest))) {
+        const quoted = invocation("implement", [rest], trimmed)
         if (quoted) return quoted
       }
       // A bare mention, or a mention of something that is not a command.

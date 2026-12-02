@@ -878,9 +878,24 @@ test("a mention asking for a change in Spanish implements it", async () => {
   assert.equal(parseInvocation("@bot añade logging al loader", cfg)?.command, "implement")
   assert.equal(parseInvocation("@bot crea un test para el parser", cfg)?.command, "implement")
 
+  // Verbs the list used to miss: every one of these was answered in prose, with
+  // no commit and no push, because the run ended as `answer` in seconds.
+  assert.equal(parseInvocation("@bot aplica las sugerencias del review", cfg)?.command, "implement")
+  assert.equal(parseInvocation("@opencode elimina el archivo temporal", cfg)?.command, "implement")
+  assert.equal(parseInvocation("@bot quita el banner de la salida", cfg)?.command, "implement")
+  assert.equal(parseInvocation("@bot borra el test duplicado", cfg)?.command, "implement")
+  assert.equal(parseInvocation("@bot por favor aplica esto", cfg)?.command, "implement")
+  assert.equal(parseInvocation("@bot ¿puedes aplicar el cambio?", cfg)?.command, "implement")
+  // Any non-question instruction is a request, even with phrasing no list knows.
+  assert.equal(parseInvocation("@bot deja el banner apagado por defecto", cfg)?.command, "implement")
+
   // A question is still a question, not a request to write code.
   assert.equal(parseInvocation("@bot explica cómo funciona el loader", cfg)?.command, "answer")
   assert.equal(parseInvocation("@bot qué hace este archivo", cfg)?.command, "answer")
+  assert.equal(parseInvocation("@bot cómo funciona el loader", cfg)?.command, "answer")
+  // And a bare acknowledgement is not an instruction to change the tree.
+  assert.equal(parseInvocation("@bot gracias", cfg)?.command, "answer")
+  assert.equal(parseInvocation("@bot ok", cfg)?.command, "answer")
 
   // The explicit commands keep working, including the Spanish spelling of one.
   assert.equal(parseInvocation("/bot implement añade tests", cfg)?.command, "implement")
