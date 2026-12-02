@@ -161,6 +161,26 @@ test("compileConfig produces a config OpenCode can load", () => {
   assert.equal(content.share, "disabled")
 })
 
+test("web search stays off unless a provider is configured", () => {
+  // The provider picker is an interactive form. In CI OpenCode cancels it and
+  // fails the whole prompt with "Cancelled a request for input this run cannot
+  // answer", so the tool must not be reachable without a provider.
+  const bare = compileConfig(DEFAULT_CONFIG, { mode: "implement" }).content as any
+  assert.equal(bare.websearch, false)
+  const rules = (bare.agents["opencode-implement"].permissions as any[]).map((rule) => rule.action)
+  assert.ok(!rules.includes("websearch"), "websearch is not granted")
+
+  const ready = compileConfig(
+    mergeConfig(DEFAULT_CONFIG, { opencode: { websearch: { provider: "exa" } } }),
+    { mode: "implement" },
+  ).content as any
+  assert.deepEqual(ready.websearch, { provider: "exa" })
+  assert.ok(
+    (ready.agents["opencode-implement"].permissions as any[]).some((rule) => rule.action === "websearch"),
+    "the tool is granted once it cannot ask anything",
+  )
+})
+
 test("the review agent has no way to write, by construction", () => {
   const { content } = compileConfig(DEFAULT_CONFIG, { mode: "review" })
   const agents = content.agents as Record<string, { permissions: { action: string; resource: string; effect: string }[] }>
@@ -999,9 +1019,10 @@ test("the default agent is build", async () => {
 test("every tool the bot can use is named in the ruleset", async () => {
   const { allToolNames } = await import("../dist/tools.js")
   const { WRITE_TOOLS } = await import("../dist/tools.js")
-  // Tools that must never be reachable: a question ends the run, and delegation
-  // is granted by name rather than as a blanket.
-  const never = new Set(["question", "task", "subagent", "interrupt"])
+  // Tools that must never be reachable: a question ends the run, delegation is
+  // granted by name rather than as a blanket, and `websearch` opens a provider
+  // picker that nobody can answer unattended (covered by its own test above).
+  const never = new Set(["question", "task", "subagent", "interrupt", "websearch"])
   const writing = new Set<string>(WRITE_TOOLS)
 
   for (const mode of ["implement", "autofix", "commands"] as const) {

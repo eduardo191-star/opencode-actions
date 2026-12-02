@@ -189,6 +189,19 @@ export function compileConfig(
   oc.update = oc.update ?? "disable"
   oc.share = oc.share ?? "disabled"
   oc.automations = oc.automations ?? false
+
+  // Web search asks the user to choose a provider through an interactive form.
+  // Nobody is at the keyboard in CI: OpenCode cancels that form and fails the
+  // whole prompt with "Cancelled a request for input this run cannot answer".
+  // Keep it off unless the configuration names a provider, which is the case
+  // where the tool can run without asking anything.
+  const configuredSearch = oc.websearch as { provider?: unknown } | false | undefined
+  const hasSearchProvider =
+    typeof configuredSearch === "object" &&
+    configuredSearch !== null &&
+    typeof configuredSearch.provider === "string" &&
+    configuredSearch.provider.length > 0
+  if (!hasSearchProvider) oc.websearch = false
   if (options.offline) oc.websearch = false
 
   // A CI run has nobody to answer a permission prompt; anything left as "ask"
@@ -385,7 +398,16 @@ export function buildPermissionRules(
 
   // ---------------------------------------------------------------- network
   const web = mode === "review" || mode === "issues" || mode === "commands" || mode === "implement" || mode === "autofix"
-  allow(web ? ["webfetch", "websearch"] : [])
+  // `webfetch` is a plain request and works unattended. `websearch` may open a
+  // provider picker, which is a form nobody can answer in CI, so it is only
+  // exposed when the config already names a provider.
+  const searchConfig = config.opencode?.websearch
+  const searchReady =
+    typeof searchConfig === "object" &&
+    searchConfig !== null &&
+    typeof (searchConfig as { provider?: unknown }).provider === "string" &&
+    (searchConfig as { provider: string }).provider.length > 0
+  allow(web ? ["webfetch", ...(searchReady ? ["websearch"] : [])] : [])
 
   // ------------------------------------------------------------------ shell
   // The way the agent runs tests, installs what it needs and inspects git.
