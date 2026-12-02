@@ -464,29 +464,16 @@ ${options.followUp ? `## This pass was asked for\n\n${options.followUp}` : ""}
 ${options.body.slice(0, 8000)}
 ${options.discussion ? `\n### Discussion\n\n${options.discussion.slice(0, 4000)}\n` : ""}${options.facts ? `\n### Repository\n\n${options.facts}\n` : ""}
 
-## What to do
-
-1. Read the code this issue is about before changing anything. If the issue is
-   wrong or already fixed, say so and change nothing.
-2. Make the smallest change that resolves it. Follow the existing style; do not
-   reformat unrelated code.
-3. Run the project's tests or build if one exists and the issue affects it.
-
-## Output
-
-Reply with JSON only:
+## Result
 
 \`\`\`json
 {
-  "fixable": true,
-  "summary": "two or three sentences on what the issue was and what you changed",
-  "pr_title": "a pull request title in conventional-commits form",
-  "commit_message": "the commit subject line",
-  "changes": ["src/file.ts: what changed and why"],
-  "tests": "what you ran and what it said, or an explanation of why nothing could be run"
+  "fixable": "boolean",
+  "summary": "string",
+  "pr_title": "string",
+  "commit_message": "string",
+  "changes": ["string"],
+  "tests": "string"
 }
-\`\`\`
-
-If the issue cannot be resolved without a decision only a person can make, set
-"fixable": false and put the question in "summary".`
+\`\`\``
 }

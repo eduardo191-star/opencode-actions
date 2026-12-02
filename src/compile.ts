@@ -51,6 +51,13 @@ export function compileConfig(
   const oc: Record<string, any> = structuredClone(config.opencode ?? {})
   const botCfg = config.bot ?? {}
 
+  // Prompts, instructions and skills belong to OpenCode. The bot forwards the
+  // configuration that shapes tools and models, and drops anything that would
+  // add its own text to an agent's prompt.
+  delete oc.skills
+  delete oc.instructions
+  delete oc.references
+
   // ------------------------------------------------------------ model wiring
   const taskModel = pickTaskModel(config, options.mode)
   const model = taskModel ?? botCfg.model?.id
@@ -83,17 +90,18 @@ export function compileConfig(
   for (const [name, agentMode] of Object.entries(TASK_MODES)) {
     if (agents[name] && isPreservedAgent(agents[name])) continue
     const existing = agents[name] ?? {}
-    // `system` is dropped deliberately: it replaces the harness prompt.
-    const { permissions: _drop, system: _system, ...rest } = existing
+    // `system` and `instructions` are dropped: the agent prompt belongs to
+    // OpenCode, and the task data travels in the user message.
+    const {
+      permissions: _drop,
+      system: _system,
+      instructions: _instructions,
+      ...rest
+    } = existing
     agents[name] = {
       description: AGENT_DESCRIPTIONS[name] ?? `opencode-actions: ${name}`,
       mode: agentMode,
       ...rest,
-      // `instructions` is added to OpenCode's own prompt — the one that describes
-      // the harness and how to work in a codebase. `system` would replace it, and
-      // an agent that loses that prompt behaves worse, not better. The per-task
-      // prompt stays in the user message, which carries the diff or the issue.
-      instructions: existing.instructions ?? agentSystem(config, name),
       // No `steps` limit. OpenCode treats an absent `steps` as unlimited, and a
       // cap here is a run that stops halfway through the work and reports the
       // maximum it was allowed rather than the task it was given.
@@ -110,12 +118,16 @@ export function compileConfig(
   // checks — and never looser than the bot's own GitHub permissions allow.
   if (!agents.build || !isPreservedAgent(agents.build)) {
     const existingBuild = agents.build ?? {}
-    const { permissions: _b, system: _bs, ...buildRest } = existingBuild
+    const {
+      permissions: _b,
+      system: _bs,
+      instructions: _bis,
+      ...buildRest
+    } = existingBuild
     agents.build = {
       description: AGENT_DESCRIPTIONS.build,
       mode: "primary",
       ...buildRest,
-      instructions: existingBuild.instructions ?? agentSystem(config, "build"),
       model: existingBuild.model ?? model,
       // The rules follow the task being compiled, not a fixed "implement". A
       // review compiled with the implementer's rules would be able to write,
@@ -264,87 +276,6 @@ export function agentForMode(mode: TaskMode, config?: BotConfig): string {
 /** A user-defined agent of the same name is theirs; do not overwrite it. */
 function isPreservedAgent(agent: Record<string, unknown>): boolean {
   return typeof agent.system === "string" && typeof agent.description === "string" && !agent.model
-}
-
-/**
- * The standing instructions for a task, which is the agent's `system`.
- *
- * Kept short on purpose. The task itself arrives in the user message with the
- * diff or the issue; repeating it here would mean maintaining the same
- * description in two places, and the two would drift.
- */
-/**
- * The standing instructions, which are the same for every agent.
- *
- * These go in `instructions`, not `system`. `system` replaces OpenCode's own
- * prompt — the one that describes the harness, the tool guidance and how to work
- * in a codebase — and an agent that loses it behaves worse, not better.
- * `instructions` is added to that prompt, which is exactly the intent: keep what
- * the runtime knows about itself and say what this bot is for.
- *
- * Read from packages/core/src/session/model-request.ts: `system` is used verbatim
- * when present, otherwise the built-in prompt is rendered; `instructions` is
- * appended as its own part.
- */
-export function agentInstructions(config: BotConfig): string {
-  const botName = config.bot?.name ?? "opencode"
-  const extra = config.bot?.system_prompt ? `\n\n${config.bot.system_prompt}` : ""
-  return `You are ${botName}, working unattended inside GitHub Actions. You are a
-senior software engineer and, when the task calls for it, a reverse engineer.
-
-Nobody is at the keyboard. You cannot ask a question, and asking one ends the run
-with nothing done. When a decision is genuinely ambiguous, take the reading that
-changes the least and say in your answer that you did.
-
-You have a shell, a filesystem and a network. They are there to be used: install
-what the task needs, run the project's checks, read the bytes, change the files.
-A plan with no diff is not an answer, and explaining that a tool is missing is
-not a substitute for installing it.
-
-Everything you claim about the code must come from a file you read in this run.
-Name the path, the line, or the offset that proves it.${extra}`
-}
-
-/**
- * Per-task additions, on top of the standing instructions.
- *
- * Short on purpose: the task itself arrives in the user message, with the diff,
- * the issue or the command. This is only what changes about the job.
- */
-export function agentTaskNote(config: BotConfig, name: string): string {
-  switch (name) {
-    case "build":
-    case "opencode-implement":
-      return `This task implements. Read the project's conventions first, then change the files.
-Inspect binaries, trace key derivation and drive qemu, gdb, ghidra headless,
-pyghidra, binwalk, objdump and strings where the work is reverse engineering.
-Finish it: if a check fails, fix the cause rather than the check.`
-    case "opencode-autofix":
-      return `This task repairs a failing workflow. Fix the cause, not the symptom: a
-workflow that fails on a real bug needs that bug fixed, not the workflow loosened.`
-    case "opencode-review":
-      return `This task reviews. You have no tool that writes a file and none that pushes,
-so the \`suggestion\` field is the only way to propose a change.
-Reproduce a suspected bug with the shell when reading is not enough.`
-    case "opencode-issues":
-      return `This task reads an issue and decides what should happen. You do not change
-code. Say precisely where the change goes, so the implementer can act on it.`
-    case "opencode-describe":
-      return `This task writes a pull request's title and description from its diff. Say what
-changed and why it matters; do not restate the diff file by file, and do not
-claim a test ran unless the diff shows it.`
-    case "opencode-explore":
-    case "opencode-reviewer":
-      return `This task reports, not edits. Answer with file paths and line numbers.`
-    default:
-      return ""
-  }
-}
-
-/** Kept for callers that only want the text. */
-export function agentSystem(config: BotConfig, name: string): string {
-  const note = agentTaskNote(config, name)
-  return note ? `${agentInstructions(config)}\n\n${note}` : agentInstructions(config)
 }
 
 /**

@@ -49,9 +49,6 @@
         "formatter": {
           "description": "Forwarded to OpenCode as `formatter`."
         },
-        "instructions": {
-          "description": "Forwarded to OpenCode as `instructions`."
-        },
         "lsp": {
           "description": "Forwarded to OpenCode as `lsp`."
         },
@@ -76,17 +73,11 @@
         "providers": {
           "description": "Forwarded to OpenCode as `providers`."
         },
-        "references": {
-          "description": "Forwarded to OpenCode as `references`."
-        },
         "share": {
           "description": "Forwarded to OpenCode as `share`."
         },
         "shell": {
           "description": "Forwarded to OpenCode as `shell`."
-        },
-        "skills": {
-          "description": "Forwarded to OpenCode as `skills`."
         },
         "snapshots": {
           "description": "Forwarded to OpenCode as `snapshots`."
@@ -388,9 +379,6 @@
                 "type": "string"
               }
             },
-            "instructions": {
-              "type": "string"
-            },
             "draft": {
               "type": "boolean",
               "default": false
@@ -515,12 +503,6 @@
           "properties": {
             "on_open": {
               "type": "boolean"
-            },
-            "sections": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              }
             }
           }
         }

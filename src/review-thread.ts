@@ -57,21 +57,7 @@ ${input.threadBody && input.threadBody !== input.body ? `## Earlier in this thre
 
 \`\`\`diff
 ${input.diffHunk}
-\`\`\`
-
-## Goal
-
-Answer the question about these lines. If the comment asserts a bug, check the
-surrounding code in the checkout before agreeing or disagreeing: the hunk alone
-does not prove the surrounding behaviour.
-
-- If a change is needed, say precisely what and where.
-- If the comment is wrong, say why, with the code that shows it.
-- If a \`\`\`suggestion block would express the fix exactly, include one; it
-  becomes a one-click button.
-- Do not restate the comment. Do not pad.
-
-Keep it under 200 words unless the change genuinely needs more.`
+\`\`\``
 }
 
 /**

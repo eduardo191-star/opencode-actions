@@ -3,13 +3,14 @@
  *
  * Design: the bot configuration has two clearly separated layers.
  *
- *   1. `opencode` — a *verbatim passthrough* of the OpenCode configuration schema
- *      (packages/schema/src/config.ts). Every field that OpenCode accepts is accepted
- *      here and forwarded to OPENCODE_CONFIG_CONTENT without translation:
- *      model, default_agent, shell, permissions (a ruleset, not a map), policies,
- *      agents, mcp { timeout, servers }, plugins, providers, skills, commands,
- *      instructions, references, formatter, lsp, compaction, watcher, tool_output,
- *      media, websearch, worktree, warming, snapshots, share, automations, experimental.
+ *   1. `opencode` — a passthrough of the OpenCode configuration schema
+ *      (packages/schema/src/config.ts). Fields are forwarded to
+ *      OPENCODE_CONFIG_CONTENT: model, default_agent, shell, permissions (a
+ *      ruleset, not a map), policies, agents, mcp { timeout, servers }, plugins,
+ *      providers, commands, formatter, lsp, compaction, watcher, tool_output,
+ *      media, websearch, worktree, warming, snapshots, share, automations,
+ *      experimental. Agent prompt text is OpenCode's, so `instructions`,
+ *      `references` and `skills` are dropped rather than forwarded.
  *
  *   2. `bot` — how the bot behaves on GitHub: which events it handles, which GitHub
  *      actions it may perform, how reviews are posted. Its GitHub permissions are a
@@ -117,8 +118,6 @@ export interface ReviewConfig {
   skip_labels?: string[]
   /** Require these labels before reviewing. */
   require_labels?: string[]
-  /** Additional reviewer instructions merged with the built-in reviewer. */
-  instructions?: string
   /** Comment on drafts. */
   draft?: boolean
 }
@@ -174,8 +173,6 @@ export interface SecretsConfig {
 export interface DescribeConfig {
   /** Rewrite the body on open. */
   on_open?: boolean
-  /** Sections the bot must produce. */
-  sections?: string[]
 }
 
 /** GitHub-side behaviour. Never forwarded to OpenCode. */
@@ -211,15 +208,6 @@ export interface BotLayer {
   commit_trailer?: string
   /** Run this command list in a scratch branch before pushing anything. */
   pre_commit_checks?: string[]
-  /**
-   * Extra standing instructions appended to every agent's system prompt.
-   *
-   * The generated prompt already says the agent is a senior engineer with a
-   * shell. This is where a repository adds its own rules — "this firmware tree is
-   * ARMv8, use aarch64-linux-gnu-objdump" — without disabling what the bot
-   * already knows about itself.
-   */
-  system_prompt?: string
   /**
    * Run a task as a different agent than the generated one.
    *
@@ -286,10 +274,7 @@ export interface OpencodeLayer {
     keep?: { tokens?: number }
     buffer?: string | number
   }
-  skills?: string[]
   commands?: Record<string, Record<string, unknown>>
-  instructions?: string[]
-  references?: Record<string, unknown>
   websearch?: false | { provider?: string } & Record<string, unknown>
   /** Strings or { package, options }. */
   plugins?: (string | { package: string; options?: Record<string, unknown> })[]
@@ -399,7 +384,6 @@ export const DEFAULT_CONFIG: BotConfig = {
     },
     describe: {
       on_open: false,
-      sections: ["What changed", "Why", "How to test", "Risk"],
     },
   },
   opencode: {

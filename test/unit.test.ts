@@ -58,17 +58,6 @@ opencode:
   assert.deepEqual(out.opencode.plugins, ["@scope/plugin@1.0.0"])
 })
 
-test("block scalar keeps newlines in review instructions", () => {
-  const out = parseYaml(`
-bot:
-  review:
-    instructions: |
-      Never comment on generated files.
-      Flag missing tests.
-`) as any
-  assert.equal(out.bot.review.instructions, "Never comment on generated files.\nFlag missing tests.")
-})
-
 test("rejects a configuration with an unknown major version", () => {
   assert.throws(() => parseConfigText("version: 2", "cfg.yml"), /unsupported version/)
 })
@@ -1034,17 +1023,20 @@ test("every tool the bot can use is named in the ruleset", async () => {
   }
 })
 
-// The instructions are added to OpenCode's prompt, never substituted for it:
-// `system` replaces the harness prompt, and an agent without it behaves worse.
-test("agents add instructions instead of replacing the prompt", async () => {
+// Agents carry no prompt text of their own: OpenCode owns the agent prompt and
+// skills, and the bot only sends the task data in the user message.
+test("agents carry no system prompt or instructions", async () => {
   const { compileConfig } = await import("../dist/compile.js")
   const { content } = compileConfig(DEFAULT_CONFIG, { mode: "implement" })
   const agents = content.agents as Record<string, { system?: string; instructions?: string }>
 
   for (const [name, agent] of Object.entries(agents)) {
     assert.equal(agent.system, undefined, `${name} must not replace the prompt`)
-    assert.ok((agent.instructions ?? "").length > 0, `${name} has instructions`)
+    assert.equal(agent.instructions, undefined, `${name} must not add instructions`)
   }
+  assert.equal(content.skills, undefined)
+  assert.equal(content.instructions, undefined)
+  assert.equal(content.references, undefined)
 })
 
 // --------------------------------------------------------- log readability

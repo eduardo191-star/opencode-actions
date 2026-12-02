@@ -92,7 +92,6 @@ export async function reviewPullRequest(ctx: Context, options: ReviewOptions) {
   for (const warning of compiled.warnings) ctx.log(`config: ${warning}`)
 
   const prompt = reviewPrompt({
-    config,
     repo: `${repo.owner}/${repo.repo}`,
     prNumber: pull.number,
     title: pull.title,
@@ -102,7 +101,6 @@ export async function reviewPullRequest(ctx: Context, options: ReviewOptions) {
     filesSummary: filesSummary(filtered),
     diffDigest: diffDigest(filtered, (bot(config).review?.max_diff_kb ?? 256) * 1024),
     facts,
-    extraInstructions: bot(config).review?.instructions,
   })
 
   const result = await runWithPrompt(ctx, "review", prompt, compiled.content, options.overrides)
@@ -337,9 +335,17 @@ export async function handleIssue(
     else prepared = work
   }
 
+  // The first pass must read the branch that will carry the change, not the
+  // default branch the runner checked out. Otherwise the agent reasons about
+  // files that are not in its pull request, and its edits start from the wrong
+  // base until `implementIssue` switches branches after the fact.
+  if (prepared) {
+    await git(ctx.workspace, ["fetch", "origin", prepared.branch, "--depth", "1"]).catch(() => null)
+    await git(ctx.workspace, ["checkout", "-B", prepared.branch, "FETCH_HEAD"]).catch(() => null)
+  }
+
   const compiled = compileConfig(config, { mode: mode === "implement" ? "implement" : "issues", workspace: ctx.workspace })
   const prompt = issuePrompt({
-    config,
     repo: `${repo.owner}/${repo.repo}`,
     number: issue.number,
     title: issue.title,
@@ -475,7 +481,6 @@ export async function handleWorkflowFailure(ctx: Context, runId: number) {
 
   const compiled = compileConfig(config, { mode: "autofix", workspace: ctx.workspace })
   const prompt = autofixPrompt({
-    config,
     repo: `${repo.owner}/${repo.repo}`,
     runUrl: run.html_url,
     workflow: run.name,
@@ -748,7 +753,6 @@ export async function handleComment(
   // ended — after the model had spent the tokens to produce it.
   const compiled = compileConfig(config, { mode, workspace: ctx.workspace, writes })
   const prompt = commandPrompt({
-    config,
     command: invocation.command,
     args: invocation.args,
     repo: `${repo.owner}/${repo.repo}`,
@@ -1042,7 +1046,6 @@ export async function describePull(ctx: Context, number: number, overrides?: Req
   const pull = await github.getPull(repo, number)
   const compiled = compileConfig(config, { mode: "describe", workspace: ctx.workspace })
   const result = await runWithPrompt(ctx, "describe", describePrompt({
-    config,
     repo: `${repo.owner}/${repo.repo}`,
     prNumber: number,
     base: pull.base.ref,
@@ -1170,9 +1173,15 @@ export async function implementOnBranch(
   const branch = pull.head.ref
   assertBranchWrites(config, branch)
 
+  // A run started from a comment may have been checked out on the default
+  // branch. Put the workspace on the pull request's branch before the prompt is
+  // built so every file the agent reads is the file under review.
+  const on = await checkoutPullBranch(ctx.workspace, `${repo.owner}/${repo.repo}`, branch).catch(() => null)
+  if (on) ctx.log(`checkout: ${on}`)
+  else ctx.log(`checkout: could not switch to ${branch}; reading the current branch`)
+
   const compiled = compileConfig(config, { mode: "implement", workspace: ctx.workspace })
   const prompt = issuePrompt({
-    config,
     repo: `${repo.owner}/${repo.repo}`,
     number: prNumber,
     title: pull.title,
@@ -1402,7 +1411,6 @@ export async function reviewPush(ctx: Context, payload: any) {
   const files = comparison.files.slice(0, 100)
   const compiled = compileConfig(config, { mode: "review", workspace: ctx.workspace })
   const prompt = reviewPrompt({
-    config,
     repo: `${repo.owner}/${repo.repo}`,
     prNumber: 0,
     title: comparison.commits?.[0]?.commit?.message?.split("\n")[0] ?? "direct push",
@@ -1412,7 +1420,6 @@ export async function reviewPush(ctx: Context, payload: any) {
     filesSummary: filesSummary(files),
     diffDigest: diffDigest(files, (bot(config).review?.max_diff_kb ?? 256) * 1024),
     facts: repoFacts(await listRootFiles(ctx)),
-    extraInstructions: bot(config).review?.instructions,
   })
 
   // A push has no message of its own to name a model in; the configured one is

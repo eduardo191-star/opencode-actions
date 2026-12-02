@@ -29,17 +29,22 @@ click; the bot never pushes during a review.
 
 ## Configuration
 
-The bot reads `opencode-actions.yml` from a **configuration repository**, so prompts,
+The bot reads `opencode-actions.yml` from a **configuration repository**, so
 permissions and models are versioned apart from the code being reviewed. Point at it with
 `config-repo`; the file is also discovered in the checked-out repository.
+
+Agent prompts, instructions and skills are not configuration: they belong to OpenCode.
+The `opencode` layer is forwarded for tools, models, MCP servers and the rest, but
+`instructions`, `references` and `skills` are dropped before the run.
 
 The schema has two layers:
 
 - **`bot`** — GitHub behaviour: features, permissions, models, review rules, commands, secrets.
-- **`opencode`** — forwarded verbatim to OpenCode. Every upstream field works: `model`,
-  `agents`, `permissions` (the tool ruleset), `policies`, `mcp`, `plugins`, `providers`,
-  `skills`, `commands`, `instructions`, `formatter`, `lsp`, `compaction`, `watcher`,
-  `tool_output`, `media`, `websearch`, `worktree`, `warming`, `experimental`, and the rest.
+- **`opencode`** — forwarded to OpenCode. `model`, `agents` (without prompt text),
+  `permissions` (the tool ruleset), `policies`, `mcp`, `plugins`, `providers`,
+  `commands`, `formatter`, `lsp`, `compaction`, `watcher`, `tool_output`, `media`,
+  `websearch`, `worktree`, `warming`, `experimental`, and the rest. `instructions`,
+  `references` and `skills` are not forwarded.
 
 Validation: [`schemas/opencode-actions.schema.json`](schemas/opencode-actions.schema.json).
 
@@ -83,8 +88,6 @@ bot:
     max_comments: 25
     suggestions: true
     exclude: [dist/**, "**/*.lock", "**/*.snap"]
-    instructions: |
-      This repository targets Node 20. Flag any API that requires 22.
 
   commands:
     prefix: /bot

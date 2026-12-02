@@ -33,10 +33,7 @@ const UPSTREAM_KEYS = [
   "tool_output",
   "mcp",
   "compaction",
-  "skills",
   "commands",
-  "instructions",
-  "references",
   "websearch",
   "plugins",
   "worktree",
@@ -45,14 +42,20 @@ const UPSTREAM_KEYS = [
   "experimental",
 ]
 
+// Agent prompt text is owned by OpenCode. The bot drops these keys before the
+// config reaches the runtime, so they are not part of the documented surface.
+const DROPPED_KEYS = new Set(["instructions", "references", "skills"])
+
 const source = process.env.OPENCODE_SCHEMA_SRC
 let keys = [...UPSTREAM_KEYS].sort()
 if (source && existsSync(source)) {
   const found = [...readFileSync(source, "utf8").matchAll(/^ {2}([a-z_$]+):/gm)].map((match) => match[1])
-  const known = found.filter((key) => !["identifier", "info", "path", "schema", "type"].includes(key))
+  const known = found.filter(
+    (key) => !DROPPED_KEYS.has(key) && !["identifier", "info", "path", "schema", "type"].includes(key),
+  )
   // Order is always sorted so regenerating with or without an OpenCode
   // checkout produces byte-identical output, and CI can diff it.
-  keys = [...new Set([...UPSTREAM_KEYS, ...known])].sort()
+  keys = [...new Set([...UPSTREAM_KEYS, ...known])].filter((key) => !DROPPED_KEYS.has(key)).sort()
 }
 
 const severity = ["info", "low", "medium", "high", "critical"]
@@ -185,7 +188,6 @@ const schema = {
             ignore_titles: { type: "array", items: { type: "string" } },
             skip_labels: { type: "array", items: { type: "string" } },
             require_labels: { type: "array", items: { type: "string" } },
-            instructions: { type: "string" },
             draft: { type: "boolean", default: false },
           },
         },
@@ -242,7 +244,6 @@ const schema = {
           additionalProperties: false,
           properties: {
             on_open: { type: "boolean" },
-            sections: { type: "array", items: { type: "string" } },
           },
         },
       },
