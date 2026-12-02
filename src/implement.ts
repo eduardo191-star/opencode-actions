@@ -15,7 +15,7 @@
 
 import { compileConfig } from "./compile.js"
 import { bot as botLayer, feature, permission, type BotConfig } from "./config.js"
-import { assertBranchWrites, assertWorkflowWrites, collectWork, commitAll, git, push, PushRejected, pushViaApi, state, withSkipCi } from "./git.js"
+import { assertBranchWrites, assertWorkflowWrites, commitAll, configureIdentity, enableAgentPush, git, push, PushRejected, pushViaApi, state, withSkipCi } from "./git.js"
 import type { GitHub, RepoRef } from "./github.js"
 
 export interface WorkBranch {
@@ -156,24 +156,37 @@ export async function implementIssue(ctx: {
   const startSha = await git(ctx.workspace, ["rev-parse", "HEAD"]).then((r) => r.stdout.trim()).catch(() => "")
 
   const prompt = implementPrompt(options, branch, base, existing ? existing.number : null)
+
+  // The pass owns its delivery: the agent commits and pushes the work it wrote,
+  // and the bot only fills in the pull request. That is one agent per pass. The
+  // old shape ran a second agent on the first one's leftovers, so the branch
+  // carried files neither pass had a reason to write and the commit was billed
+  // twice.
+  await configureIdentity(ctx.workspace, config)
+  await enableAgentPush(ctx.workspace)
   const result = await run(prompt)
 
-  const current = await collectWork(ctx.workspace, startSha || null, config)
-  if (!current.dirty) {
+  // `state`, not `collectWork`: collapsing the agent's commits would rewind and
+  // re-commit history it has already pushed, and the push that followed would be
+  // rejected as a non-fast-forward. The only thing the bot commits here is what
+  // the agent forgot to commit, so nothing is lost when it forgets.
+  const tree = await state(ctx.workspace)
+  const head = await git(ctx.workspace, ["rev-parse", "HEAD"])
+    .then((result) => result.stdout.trim())
+    .catch(() => startSha)
+  const moved = Boolean(head) && head !== startSha
+
+  if (!moved && !tree.dirty) {
     return { unchanged: true, branch, pr: existing ? existing.number : null, text: result.text }
   }
 
-  // Committed **before** it is validated. The old order refused the change first,
-  // which threw before anything was written anywhere: the agent's work existed
-  // only in a workspace the runner deletes, and the person saw nothing. A change
-  // that will be refused still deserves to exist on its branch, where the refusal
-  // can be read next to what was refused.
-  //
-  // The commit message carries the issue, so a later run can find it again
-  // without being told which issue the branch belongs to.
-  const commit = await commitAll(ctx.workspace, `${result.resultJson?.commit_message ?? `feat: address #${options.issueNumber}`}\n\n${issueTrailer(options.issueNumber)}`, config)
-  if (!commit) return { unchanged: true, branch }
-  assertWorkflowWrites(config, current.changedFiles)
+  let commit: { sha: string } | null = null
+  if (tree.dirty) {
+    ctx.log(`${tree.changedFiles.length} file${tree.changedFiles.length === 1 ? "" : "s"} left uncommitted; committing them so the work is not lost`)
+    commit = await commitAll(ctx.workspace, `${result.resultJson?.commit_message ?? `feat: address #${options.issueNumber}`}\n\n${issueTrailer(options.issueNumber)}`, config)
+    if (!commit && !moved) return { unchanged: true, branch, pr: existing ? existing.number : null }
+  }
+  assertWorkflowWrites(config, tree.changedFiles)
 
   await ensureBranch(github, repo, branch, base, ctx.workspace, config)
 
@@ -339,6 +352,11 @@ async function openWorkPull(
     // wanted; anything else is logged and the run continues without one.
     const reopened = await findPullForBranch(github, repo, branch)
     if (reopened) return reopened
+    // A brand-new branch is level with its base until the agent commits, and
+    // GitHub rejects a pull request for it with "No commits between …". That is
+    // the expected state before the first pass, not a failure, so it must not
+    // print a scary error at the top of every run.
+    if (/No commits between/i.test(String(error?.message ?? ""))) return null
     console.error(`could not open a pull request for ${branch}: ${error?.message ?? error}`)
     return null
   }
@@ -450,7 +468,7 @@ function pullBody(options: ImplementOptions, json: any, text: string) {
     .join("\n")
 }
 
-function implementPrompt(options: ImplementOptions, branch: string, base: string, prNumber: number | null) {
+export function implementPrompt(options: ImplementOptions, branch: string, base: string, prNumber: number | null) {
   return `# Task: implement issue #${options.issueNumber}
 
 Branch: \`${branch}\` (already checked out; the base is \`${base}\`)
@@ -463,6 +481,21 @@ ${options.followUp ? `## This pass was asked for\n\n${options.followUp}` : ""}
 
 ${options.body.slice(0, 8000)}
 ${options.discussion ? `\n### Discussion\n\n${options.discussion.slice(0, 4000)}\n` : ""}${options.facts ? `\n### Repository\n\n${options.facts}\n` : ""}
+
+## Delivering the change
+
+Commit the files this task changed and push the branch yourself:
+
+\`\`\`sh
+git add <the files you changed>
+git commit -m "<what changed and why>"
+git push origin HEAD
+\`\`\`
+
+The branch is already checked out and the credential is configured. Commit only
+what this task touched — not build output, dependencies or editor state. Never
+force-push and never touch another branch. If the push is refused, put the reason
+in \`summary\` instead of retrying.
 
 ## Result
 

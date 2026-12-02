@@ -177,8 +177,6 @@ export function createRenderer(
   let reasoningOpen = false
   /** Whether an answer block already printed its marker. */
   let answerOpen = false
-  /** Whether a group is open, so `close()` never leaves one dangling. */
-  let groupOpen = false
 
   // Decide from the mode, not only from the caller's terminal: a GitHub step has
   // no tty but its log viewer does render ANSI. NO_COLOR is still authoritative.
@@ -201,18 +199,15 @@ export function createRenderer(
       if (mode === "none") return
       reasoningOpen = false
       answerOpen = false
-      if (mode === "github") {
-        write(`::group::${title}`)
-        groupOpen = true
-        return
-      }
+      // No `::group::`: a fold per step means one click per step to read the
+      // log, and on a phone that is the whole interaction. The header is printed
+      // in the open, so a long run stays scannable by scrolling.
       write("")
       write(c(ANSI.cyan, `▸ ${title}`))
     },
     closeGroup() {
-      if (mode !== "github" || !groupOpen) return
-      write("::endgroup::")
-      groupOpen = false
+      // Groups are never opened, so there is nothing to close. Kept so the
+      // callers do not need to know which mode they are in.
     },
     banner(lines) {
       for (const line of lines) write(c(ANSI.cyan, line))
@@ -542,18 +537,17 @@ export async function runOpencode(options: RunOptions): Promise<RunResult> {
       switch (event.type) {
         case "step_start": {
           // `session.step.started` carries `{ snapshot }`, which is where the
-          // agent and model for this step live. Earlier versions read
-          // `part.model` and `part.agent`, which are never set, so every step
-          // header was the literal string "build".
+          // model for this step lives. Earlier versions read `part.model`, which
+          // is never set, so the reported model was always the requested one.
           const snapshot = part?.snapshot ?? {}
           const model = snapshot?.model?.id ?? snapshot?.model?.modelID ?? options.model
-          const agent = snapshot?.agent ?? options.agent ?? "build"
           result.model = model ?? result.model
           stepIndex += 1
-          // A step is the unit a reader navigates by. In Actions this becomes a
-          // collapsible group; in a plain log it becomes a visible header.
+          // A step is the unit a reader navigates by. The header is printed in
+          // the open; only the step number belongs in it, because the banner
+          // already names the agent and the model once.
           renderer?.closeGroup()
-          renderer?.openGroup(`step ${stepIndex} · ${agent}${model ? ` · ${model}` : ""}`)
+          renderer?.openGroup(`step ${stepIndex}`)
           break
         }
         case "text": {

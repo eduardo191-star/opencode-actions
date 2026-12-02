@@ -126,6 +126,7 @@ outputs:
 runs:
   using: "composite"
   steps:
+
     - name: Install OpenCode V2
       shell: bash
       env:
@@ -134,150 +135,30 @@ runs:
 
     - name: Verify the runtime is V2
       shell: bash
-      run: |
-        set -euo pipefail
-        echo "opencode2: $("${OPENCODE_BIN}" --version)"
-        # Guard against a silently wrong install: the generated configuration
-        # uses the V2 permissions ruleset, which a V1 runtime rejects.
-        "${OPENCODE_BIN}" --version | grep -Eq 'v?2\.' \
-          || { echo "::error::expected OpenCode V2, got $("${OPENCODE_BIN}" --version)"; exit 1; }
+      run: bash "${{ github.action_path }}/scripts/verify-runtime.sh"
 
     - name: Install the bot package
       shell: bash
       env:
         ACTION_REF: ${{ github.action_ref }}
         INPUT_VERSION: ${{ inputs.version }}
-      run: |
-        set -euo pipefail
-        # `github.action_ref` is a git ref (v0), not an npm version, so it must
-        # not be passed to npm. Only an exact semver ref is meaningful here.
-        VERSION="${INPUT_VERSION:-latest}"
-        if [ "${VERSION}" = "latest" ] && [[ "${ACTION_REF:-}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-          VERSION="${ACTION_REF#v}"
-        fi
-
-        echo "→ installing @eduardo191labs/opencode-actions@$VERSION (ref ${ACTION_REF:-none})"
-
-        # `@latest` is a floating tag behind a CDN, and the CDN answered with the
-        # previous release minutes after a publish. That is how a fix already on
-        # npm was not the one that ran. An exact version is cached by content, so
-        # pinning it removes the lag; `latest` still retries while propagation
-        # catches up.
-        npm install --prefix "$RUNNER_TEMP/opencode-actions" \
-          "@eduardo191labs/opencode-actions@$VERSION" --no-audit --no-fund \
-          --prefer-online 2>/dev/null && FOUND=1 || FOUND=0
-
-        if [ "$FOUND" != "1" ]; then
-          ATTEMPT=1
-          until npm install --prefix "$RUNNER_TEMP/opencode-actions" \
-            "@eduardo191labs/opencode-actions@$VERSION" --no-audit --no-fund \
-            --prefer-online; do
-            if [ "$ATTEMPT" -ge 5 ]; then
-              echo "::error::could not install @eduardo191labs/opencode-actions@$VERSION after $ATTEMPT attempts"
-              exit 1
-            fi
-            echo "  attempt $ATTEMPT failed; retrying in 15s"
-            ATTEMPT=$((ATTEMPT + 1))
-            sleep 15
-          done
-        fi
-
-        node -e '
-          const pkg = require(process.env.RUNNER_TEMP + "/opencode-actions/node_modules/@eduardo191labs/opencode-actions/package.json");
-          console.log("installed", pkg.name, pkg.version);
-        '
+      run: bash "${{ github.action_path }}/scripts/install-bot.sh"
 
     - name: Install the tools the agent needs
       shell: bash
-      run: |
-        set -euo pipefail
-        # Outside the checkout on purpose: this is runner state, and anything
-        # written inside the workspace is a file the agent could commit.
-        STATE="${RUNNER_TEMP}/opencode-mcp"
-        mkdir -p "$STATE"
-        # The MCP servers are installed once, here, instead of by `npx -y` on the
-        # first tool call: a cold download can outlast the MCP startup timeout
-        # and looks like a server that failed to connect. The memory server also
-        # writes its graph here, and does not create the directory itself.
-        cd "$STATE"
-        echo '{"name":"opencode-state","private":true}' > package.json
-        npm install --no-audit --no-fund --silent \
-          @modelcontextprotocol/server-filesystem@2.4.1 \
-          @modelcontextprotocol/server-sequential-thinking@2.2.0 \
-          @modelcontextprotocol/server-memory@2.2.2
-        # ripgrep is what `grep` and `search_files` reach for. It ships on the
-        # runner image; install it where it is missing rather than letting the
-        # agent discover a broken search in the middle of a task.
-        command -v rg >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep; }
-        echo "rg: $(rg --version | head -1)"
-        echo "mcp: installed under $STATE/node_modules"
-        echo "OPENCODE_MCP_DIR=$STATE" >> "$GITHUB_ENV"
+      run: bash "${{ github.action_path }}/scripts/install-tools.sh"
 
     - name: Install and register plugins
       if: inputs.plugins != ''
       shell: bash
       env:
         PLUGINS: ${{ inputs.plugins }}
-      run: |
-        set -euo pipefail
-        # Install globally so OpenCode resolves the package from node_modules,
-        # which is the only location the plugin runtime supports.
-        for pkg in $PLUGINS; do
-          echo "→ installing $pkg"
-          npm install -g "$pkg" --no-audit --no-fund
-        done
-
-        # Register each plugin in the OpenCode config without clobbering an
-        # existing file. The package postinstall normally does this, but npm
-        # blocks lifecycle scripts unless they are approved, so do it here.
-        node - <<'NODE'
-        const { readFileSync, writeFileSync, existsSync, mkdirSync } = require("node:fs")
-        const { join } = require("node:path")
-        const dir = join(process.env.HOME, ".config", "opencode")
-        const file = join(dir, "opencode.json")
-        mkdirSync(dir, { recursive: true })
-
-        let config = {}
-        if (existsSync(file)) {
-          try {
-            config = JSON.parse(readFileSync(file, "utf8"))
-          } catch (error) {
-            throw new Error(`${file} is not valid JSON: ${error.message}`)
-          }
-        }
-        const plugins = new Set(Array.isArray(config.plugins) ? config.plugins : [])
-        for (const pkg of (process.env.PLUGINS || "").split(/\s+/).filter(Boolean)) plugins.add(pkg)
-        config.plugins = [...plugins]
-        writeFileSync(file, JSON.stringify(config, null, 2) + "\n")
-        console.log("registered plugins:", config.plugins.join(", "))
-        NODE
-
-        # The plugin imports @opencode/plugin at runtime, so it can only be
-        # loaded from inside an OpenCode install. Verify the package and its
-        # entry point exist, then let OpenCode resolve it.
-        node - <<'NODE'
-        const { execSync } = require("node:child_process")
-        const { existsSync } = require("node:fs")
-        const { join } = require("node:path")
-        const root = execSync("npm root -g").toString().trim()
-        for (const pkg of (process.env.PLUGINS || "").split(/\s+/).filter(Boolean)) {
-          const dir = join(root, pkg.replace(/@latest$/, ""))
-          if (!existsSync(dir)) throw new Error(`plugin not installed: ${pkg}`)
-          const entry = join(dir, "dist", "index.js")
-          if (!existsSync(entry)) throw new Error(`plugin entry point missing: ${entry}`)
-          console.log("verified", pkg)
-        }
-        NODE
+      run: bash "${{ github.action_path }}/scripts/install-plugins.sh"
 
     - name: Configure provider credentials
       if: inputs.plugins != ''
       shell: bash
-      run: |
-        set -euo pipefail
-        # Report which known provider variables are present without printing values.
-        for name in FREEPI_JWT ANTHROPIC_API_KEY OPENAI_API_KEY OPENROUTER_API_KEY; do
-          if [ -n "${!name:-}" ]; then echo "✓ $name is set"; else echo "· $name is not set"; fi
-        done
+      run: bash "${{ github.action_path }}/scripts/check-credentials.sh"
 
     - name: Run OpenCode Actions
       id: run
@@ -311,54 +192,4 @@ runs:
         OPENCODE_TRACE_SECRET: ${{ inputs.dashboard-secret }}
         # The configuration uses the V2 permissions ruleset; there is no V1 path.
         OPENCODE_CONFIG_PROTOCOL: v2
-      run: |
-        set -euo pipefail
-
-        ARGS=()
-        if [ -n "${OPENCODE_ACTIONS_EVENT:-}" ]; then ARGS+=(--event "$OPENCODE_ACTIONS_EVENT"); fi
-        if [ -n "${INPUT_CONFIG:-}" ]; then ARGS+=(--config "$INPUT_CONFIG"); fi
-        if [ -n "${OPENCODE_ACTIONS_CONFIG_REPO:-}" ]; then ARGS+=(--config-repo "$OPENCODE_ACTIONS_CONFIG_REPO"); fi
-        if [ -n "${OPENCODE_ACTIONS_CONFIG_REF:-}" ]; then ARGS+=(--config-ref "$OPENCODE_ACTIONS_CONFIG_REF"); fi
-        if [ -n "${INPUT_MODE:-}" ]; then ARGS+=(--mode "$INPUT_MODE"); fi
-        if [ -n "${INPUT_PR:-}" ]; then ARGS+=(--pr "$INPUT_PR"); fi
-        if [ -n "${INPUT_ISSUE:-}" ]; then ARGS+=(--issue "$INPUT_ISSUE"); fi
-        if [ -n "${INPUT_RUN_ID:-}" ]; then ARGS+=(--run-id "$INPUT_RUN_ID"); fi
-        if [ -n "${INPUT_PAYLOAD:-}" ]; then ARGS+=(--payload "$INPUT_PAYLOAD"); fi
-        if [ "${INPUT_DRY_RUN:-false}" = "true" ]; then ARGS+=(--dry-run); fi
-
-        BIN="$RUNNER_TEMP/opencode-actions/node_modules/@eduardo191labs/opencode-actions/dist/cli.js"
-
-        # stdout is the machine-readable result and stderr is the live log, so
-        # they cannot share a pipe. Writing stderr straight to the job's own
-        # stderr is what makes the run visible while it happens: buffering it to
-        # a file and printing it at the end gives a blank log for minutes, which
-        # is indistinguishable from a hang.
-        set +e
-        OUTPUT=$(node "$BIN" "${ARGS[@]}")
-        STATUS=$?
-        set -e
-
-        echo "result<<__EOF__" >> "$GITHUB_OUTPUT"
-        echo "$OUTPUT" >> "$GITHUB_OUTPUT"
-        echo "__EOF__" >> "$GITHUB_OUTPUT"
-
-        echo "$OUTPUT" | node -e '
-          let data = "";
-          process.stdin.on("data", (chunk) => (data += chunk));
-          process.stdin.on("end", () => {
-            try {
-              const parsed = JSON.parse(data);
-              const out = [];
-              if (parsed.posted) out.push("verdict=" + parsed.posted);
-              if (parsed.review?.findings) out.push("findings=" + parsed.review.findings.length);
-              if (parsed.pr) out.push("pr=" + parsed.pr);
-              if (out.length) process.stdout.write(out.join("\n") + "\n");
-            } catch {}
-          });
-        ' >> "$GITHUB_OUTPUT"
-
-        if [ "${INPUT_SUMMARY:-true}" = "true" ]; then
-          node "$RUNNER_TEMP/opencode-actions/node_modules/@eduardo191labs/opencode-actions/dist/summary.js" "$OUTPUT" || true
-        fi
-
-        exit $STATUS
+      run: bash "${{ github.action_path }}/scripts/run-bot.sh"

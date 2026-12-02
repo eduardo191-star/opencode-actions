@@ -30,7 +30,7 @@ import {
   type Finding,
   type ReviewResult,
 } from "./format.js"
-import { assertBranchWrites, assertWorkflowWrites, checkoutPullBranch, collectWork, commitAll, git, isGeneratedArtifact, push, PushRejected, pushViaApi, sanitize, state } from "./git.js"
+import { assertBranchWrites, assertWorkflowWrites, checkoutPullBranch, collectWork, commitAll, configureIdentity, enableAgentPush, git, isGeneratedArtifact, push, PushRejected, pushViaApi, sanitize, state } from "./git.js"
 import { helpText, canRun, parseInvocation, type ActorContext } from "./commands.js"
 import { ensureBranch, findPullForBranch, implementIssue, issueFromText, prepareWork, workBranch, type PreparedWork } from "./implement.js"
 import { closeLinkedIssues, commentMerge, mergeWithReason, react, REACTIONS, subjectFor } from "./signals.js"
@@ -344,22 +344,21 @@ export async function handleIssue(
     await git(ctx.workspace, ["checkout", "-B", prepared.branch, "FETCH_HEAD"]).catch(() => null)
   }
 
-  const compiled = compileConfig(config, { mode: mode === "implement" ? "implement" : "issues", workspace: ctx.workspace })
-  const prompt = issuePrompt({
-    repo: `${repo.owner}/${repo.repo}`,
-    number: issue.number,
-    title: issue.title,
-    body: options.followUp ? `${issue.body ?? ""}\n\n## Requested change\n\n${options.followUp}` : (issue.body ?? ""),
-    labels: issue.labels.map((label) => label.name),
-    comments: discussion,
-    facts: prepared ? `${facts}\nWorking branch: \`${prepared.branch}\` (base \`${prepared.base}\`).` : facts,
-    mode,
-  })
+  // One agent per implementation. It receives the branch, writes the change and
+  // delivers it (commit and push) itself; the bot only writes the description.
+  // The old shape ran the issue through this agent and then through a second one
+  // inside `implementIssue`, so the work was billed twice and the branch could
+  // carry files the first pass never wrote.
+  if (mode === "implement") {
+    if (!prepared) {
+      const note = `I cannot create a branch: ${preparedError ?? "the work branch could not be prepared"}. A maintainer has to enable ` +
+        "`bot.permissions.manage_branches` and `bot.permissions.push_pr_branch`."
+      if (permission(config, "comment") === "allow") {
+        await github.comment(repo, number, commandReplyBody(config, note, { actor: "opencode", command: "implement" }))
+      }
+      return { rejected: preparedError ?? "the work branch could not be prepared" }
+    }
 
-  const result = await runWithPrompt(ctx, mode === "implement" ? "implement" : "issues", prompt, compiled.content, options.overrides)
-  const parsed = result.resultJson as any
-
-  if (mode === "implement" && prepared && parsed?.fixable !== false) {
     let done: Awaited<ReturnType<typeof implementIssue>>
     try {
       done = await implementIssue(
@@ -372,11 +371,11 @@ export async function handleIssue(
           followUp: options.followUp,
           prepared,
           discussion,
-          facts: prepared ? `${facts}\nBase branch: \`${prepared.base}\`.` : facts,
+          facts: `${facts}\nBase branch: \`${prepared.base}\`.`,
         },
         async (implementPrompt) => {
-          const again = await runWithPrompt(ctx, "implement", implementPrompt, compiled.content, options.overrides)
-          return { text: again.text, resultJson: again.resultJson, model: compiled.model, cost: again.cost }
+          const pass = await runWithPrompt(ctx, "implement", implementPrompt, compiledFor(config, "implement", ctx.workspace).content, options.overrides)
+          return { text: pass.text, resultJson: pass.resultJson, model: pass.model, cost: pass.cost }
         },
       )
     } catch (error: any) {
@@ -394,35 +393,45 @@ export async function handleIssue(
       }
       throw error
     }
-    if (!("rejected" in done) && done.pr) {
+
+    if ("rejected" in done) {
+      if (permission(config, "comment") === "allow") {
+        const note = `I cannot create a branch: ${done.rejected}. A maintainer has to enable ` +
+          "`bot.permissions.manage_branches` and `bot.permissions.push_pr_branch`."
+        await github.comment(repo, number, commandReplyBody(config, note, { actor: "opencode", command: "implement" }))
+      }
+      return done
+    }
+
+    if (done.pr) {
       await react(github, repo, subjectFor({ number, isPull: false }), REACTIONS.done)
       return { implemented: true, ...done }
     }
-  }
 
-  // The branch exists but the agent produced nothing to commit: say so on the
-  // issue, pointing at the pull request instead of a triage summary that reads
-  // like the request was never picked up.
-  if (mode === "implement" && prepared && parsed?.fixable !== false) {
-    const note = prepared.pr
-      ? `I set up \`${prepared.branch}\` and draft #${prepared.pr.number}, but this pass did not produce a change to commit. Ask for another pass when you want me to try again.`
-      : `I created \`${prepared.branch}\` but this pass did not produce a change to commit.`
+    // The branch exists but the agent produced nothing to commit: say so on the
+    // issue, pointing at the pull request instead of a triage summary that reads
+    // like the request was never picked up.
+    const note = `I set up \`${done.branch}\`, but this pass did not produce a change to commit. Ask for another pass when you want me to try again.`
     if (permission(config, "comment") === "allow") {
       await github.comment(repo, number, commandReplyBody(config, note, { actor: "opencode", command: "implement" }))
     }
-    return { implemented: false, branch: prepared.branch, pr: prepared.pr?.number ?? null }
+    return { implemented: false, branch: done.branch, pr: null }
   }
 
-  // Preparation could not happen at all — a permission is off. Saying only that
-  // reads better than a triage summary for a request no code was touched for.
-  if (preparedError) {
-    const note = `I cannot create a branch: ${preparedError}. A maintainer has to enable ` +
-      "`bot.permissions.manage_branches` and `bot.permissions.push_pr_branch`."
-    if (permission(config, "comment") === "allow") {
-      await github.comment(repo, number, commandReplyBody(config, note, { actor: "opencode", command: "implement" }))
-    }
-    return { rejected: preparedError }
-  }
+  const compiled = compileConfig(config, { mode: "issues", workspace: ctx.workspace })
+  const prompt = issuePrompt({
+    repo: `${repo.owner}/${repo.repo}`,
+    number: issue.number,
+    title: issue.title,
+    body: options.followUp ? `${issue.body ?? ""}\n\n## Requested change\n\n${options.followUp}` : (issue.body ?? ""),
+    labels: issue.labels.map((label) => label.name),
+    comments: discussion,
+    facts,
+    mode,
+  })
+
+  const result = await runWithPrompt(ctx, "issues", prompt, compiled.content, options.overrides)
+  const parsed = result.resultJson as any
 
   const body =
     parsed && parsed.summary
@@ -1190,14 +1199,40 @@ export async function implementOnBranch(
     comments: "",
     facts: `Working branch: \`${branch}\` (base \`${pull.base.ref}\`). The checkout is already on it.`,
     mode: "implement",
-  })
+  }) + `
 
+## Delivering the change
+
+Commit the files this task changed and push the branch yourself:
+
+\`\`\`sh
+git add <the files you changed>
+git commit -m "<what changed and why>"
+git push origin HEAD
+\`\`\`
+
+The branch is already checked out and the credential is configured. Commit only
+what this task touched — not build output, dependencies or editor state. Never
+force-push and never touch another branch. If the push is refused, say so in
+\`answer\` instead of retrying.
+`
+
+  await configureIdentity(ctx.workspace, config)
+  await enableAgentPush(ctx.workspace)
   const result = await runWithPrompt(ctx, "implement", prompt, compiled.content, overrides)
-  // If the agent committed for itself, the tree is clean and this would read as
-  // "no change". Collapsing its commits turns them back into the change the bot
-  // commits, which is where the skip marker and the trailer belong.
-  const current = await collectWork(ctx.workspace, result.startSha || pull.head.sha, config)
-  if (!current.dirty) {
+
+  // The agent delivered its own commit, so nothing is collapsed or re-committed
+  // here: rewriting the commit it pushed would make this push a non-fast-forward.
+  // The bot only commits what the agent left in the tree, so the work is safe
+  // when the commit step was skipped.
+  const work = await state(ctx.workspace)
+  const start = result.startSha || pull.head.sha
+  const head = await git(ctx.workspace, ["rev-parse", "HEAD"])
+    .then((read) => read.stdout.trim())
+    .catch(() => start)
+  const moved = Boolean(head) && head !== start
+
+  if (!moved && !work.dirty) {
     ctx.log("the agent produced no file changes")
     if (permission(config, "comment") === "allow") {
       await github.comment(repo, prNumber, commandReplyBody(config, "This pass did not produce a change to commit.", { actor: "opencode", command: "implement" }))
@@ -1205,11 +1240,13 @@ export async function implementOnBranch(
     return { changed: false, branch }
   }
 
-  // Committed before it is validated, so a refusal leaves the change on the
-  // branch where it can be discussed instead of nowhere.
-  const commit = await commitAll(ctx.workspace, `chore: ${instruction.slice(0, 60) || "apply the requested change"}`, config)
-  if (!commit) return { changed: false, branch }
-  assertWorkflowWrites(config, current.changedFiles)
+  let commit: { sha: string } | null = null
+  if (work.dirty) {
+    ctx.log(`${work.changedFiles.length} file${work.changedFiles.length === 1 ? "" : "s"} left uncommitted; committing them so the work is not lost`)
+    commit = await commitAll(ctx.workspace, `chore: ${instruction.slice(0, 60) || "apply the requested change"}`, config)
+    if (!commit && !moved) return { changed: false, branch }
+  }
+  assertWorkflowWrites(config, work.changedFiles)
   try {
     await push(ctx.workspace, branch, config)
   } catch (error) {
@@ -1218,10 +1255,10 @@ export async function implementOnBranch(
     if (!rescued) throw error
     ctx.log(`push rejected; the commit landed through the API as ${rescued.sha.slice(0, 7)}`)
   }
-  ctx.log(`pushed ${commit.sha.slice(0, 7)} to ${branch}`)
+  ctx.log(`pushed ${(commit?.sha ?? head).slice(0, 7)} to ${branch}`)
 
   await react(github, repo, subjectFor({ number: prNumber, isPull: true }), REACTIONS.done).catch(() => null)
-  return { changed: true, branch, sha: commit.sha, text: spoken(result).slice(0, 500) }
+  return { changed: true, branch, sha: commit?.sha ?? head, text: spoken(result).slice(0, 500) }
 }
 
 /** Commit whatever the agent produced and push it to a branch, optionally opening a PR. */

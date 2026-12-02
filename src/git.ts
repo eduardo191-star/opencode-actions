@@ -194,6 +194,25 @@ export async function configureIdentity(cwd: string, config: BotConfig) {
 }
 
 /**
+ * Let the agent push the commits it makes itself.
+ *
+ * The checkout sets `persist-credentials: false`, so `git push` from the agent's
+ * own shell has no credential and would prompt — which never returns in CI. A
+ * credential helper is used instead of a token in the remote URL: the token is
+ * read from `GITHUB_TOKEN` at call time, so it cannot appear in `git remote -v`
+ * or in anything the agent prints. `GIT_TERMINAL_PROMPT=0` (set for the child)
+ * turns a missing token into an error instead of a hang.
+ */
+export async function enableAgentPush(cwd: string) {
+  await git(cwd, [
+    "config",
+    "--local",
+    "credential.helper",
+    '!f() { echo username=x-access-token; echo "password=${GITHUB_TOKEN}"; }; f',
+  ])
+}
+
+/**
  * The marker that keeps a bot commit from triggering the bot.
  *
  * Every commit made from a workflow is pushed with the workflow's token, and

@@ -1373,6 +1373,44 @@ test("collectWork collapses only what the pass added", async () => {
   assert.equal(g(["log", "-1", "--pretty=%s"]), "earlier work")
 })
 
+// The agent now commits and pushes for itself. The checkout has no persisted
+// credential, so without this helper its `git push` would prompt and hang until
+// the job limit. The token must come from the environment: a token in the remote
+// URL is printed by `git remote -v` and by any command the agent runs.
+test("the agent can push without the token landing in the repository config", async () => {
+  const { enableAgentPush } = await import("../dist/git.js")
+  const { execFileSync } = await import("node:child_process")
+  const { mkdtempSync, readFileSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+
+  const dir = mkdtempSync(join(tmpdir(), "oc-cred-"))
+  execFileSync("git", ["init", "-q", "."], { cwd: dir })
+
+  process.env.GITHUB_TOKEN = "secret-token-value"
+  await enableAgentPush(dir)
+
+  const config = readFileSync(join(dir, ".git/config"), "utf8")
+  assert.match(config, /helper = "!f()/)
+  assert.match(config, /GITHUB_TOKEN/, "the helper reads the token at push time")
+  assert.ok(!config.includes("secret-token-value"), "the token is not written to disk")
+})
+
+// The implementation used to run one agent for the issue and a second one on the
+// same tree. The pass that owns the work is the one that delivers it: the task
+// prompt has to say commit and push, so no follow-up pass is needed.
+test("the implement prompt makes the agent deliver its own commit", async () => {
+  const { implementPrompt } = await import("../dist/implement.js")
+  const prompt = implementPrompt(
+    { issueNumber: 5, title: "t", body: "b" },
+    "opencode/issue-5-t",
+    "main",
+    null,
+  )
+  assert.match(prompt, /git commit/)
+  assert.match(prompt, /git push origin HEAD/)
+  assert.match(prompt, /Never\s+force-push/)
+})
+
 // ------------------------------------------------------- concurrency grouping
 
 // The group is what makes a newer request supersede an older one for the same
@@ -1518,15 +1556,15 @@ echo '{"type":"step_finish","part":{"cost":0,"tokens":{"input":1,"output":1}}}'
 // ------------------------------------------------- colour in the Actions log
 
 // The log viewer in Actions renders ANSI, so colour is kept there and only an
-// explicit NO_COLOR turns it off. The markers and gutters still carry the
-// structure when the text is copied out of the browser without colour.
-test("the github renderer groups steps and keeps colour", async () => {
+// explicit NO_COLOR turns it off. Steps are printed in the open: a fold per step
+// turns reading the log into one click per step, which is worse than scrolling.
+test("the github renderer prints steps in the open and keeps colour", async () => {
   const { createRenderer } = await import("../dist/runner.js")
   let buffer = ""
   const sink = { write: (chunk: string) => ((buffer += chunk), true) } as unknown as NodeJS.WritableStream
 
   const renderer = createRenderer("github", sink)
-  renderer.openGroup("step 1 · build")
+  renderer.openGroup("step 1")
   renderer.toolLine("≡", "filesystem:read text file", "/a/README.md")
   renderer.thinking("the reason for the call")
   renderer.note("a note")
@@ -1535,8 +1573,9 @@ test("the github renderer groups steps and keeps colour", async () => {
   renderer.summary({ cost: 0.001, tokens: { input: 10, output: 5 }, durationMs: 1000, tools: 1 })
   renderer.close()
 
-  assert.ok(buffer.includes("::group::step 1"), "steps are foldable groups")
-  assert.ok(buffer.includes("::endgroup::"), "the step group is closed")
+  assert.ok(buffer.includes("▸ step 1"), "the step header is a visible line")
+  assert.ok(!buffer.includes("::group::"), "steps are not folded behind a click")
+  assert.ok(!buffer.includes("::endgroup::"), "no fold is left dangling")
   assert.ok(buffer.includes("💭"), "reasoning has a marker even without colour")
   assert.ok(buffer.includes("::error::the run failed"), "a failure is an annotation")
   // GitHub renders ANSI in its log viewer; NO_COLOR is the only opt-out.
