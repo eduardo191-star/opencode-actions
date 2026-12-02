@@ -110,12 +110,13 @@ opencode:
       resource: "docs/**"
       effect: deny
   mcp:
+    # A run always gets the reasoning and memory servers. Any other server an
+    # entry names is added too, except `github` and `filesystem`: either one can
+    # reach a branch other than the run's own, so they are dropped.
     servers:
-      github:
+      custom:
         type: local
-        command: ["npx", "-y", "@eduardo191labs/opencode-actions-mcp"]
-        environment:
-          GITHUB_TOKEN: "${GITHUB_TOKEN}"
+        command: ["my-mcp-server"]
   plugins:
     - "@my-org/opencode-plugin@1.2.0"
 ```
