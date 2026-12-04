@@ -290,8 +290,16 @@ async function ensureBranchExists(github: GitHub, repo: RepoRef, branch: string,
   // not a tree object", the catch swallowed it, the branch stayed at the base and
   // every pull request for it failed with "No commits between …". That is the bug
   // behind "the bot cannot create pull requests".
-  const baseCommit = await github.getCommit(repo, head.object.sha).catch(() => null)
-  const baseTree = baseCommit?.tree?.sha
+  const baseCommit = await github
+    .getCommit(repo, head.object.sha)
+    .catch((error: unknown) => {
+      console.error(`could not read the base commit ${head.object.sha.slice(0, 7)}: ${(error as Error)?.message ?? error}`)
+      return null
+    })
+  // `/commits/{sha}` nests the tree under `commit`; `git/commits` returns it at
+  // the top level. Reading only the top-level field is why every seed was null
+  // and every new branch started level with its base, with no pull request.
+  const baseTree = baseCommit?.commit?.tree?.sha ?? baseCommit?.tree?.sha
   const seeded = baseTree
     ? await github
         .createCommit(repo, {
@@ -325,7 +333,10 @@ async function ensureBranchExists(github: GitHub, repo: RepoRef, branch: string,
     if (!moved) console.error(`could not move ${branch} onto the seed commit ${sha.slice(0, 7)}; pull requests for it will report "No commits between ${base} and ${branch}"`)
     return moved ? sha : null
   }
-  const made = await github.createRef(repo, branch, sha).catch(() => null)
+  const made = await github.createRef(repo, branch, sha).catch((error: unknown) => {
+    console.error(`could not create ${branch}: ${(error as Error)?.message ?? error}`)
+    return null
+  })
   return made ? sha : null
 }
 

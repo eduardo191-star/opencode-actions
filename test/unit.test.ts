@@ -757,6 +757,37 @@ test("the branch and the draft pull request exist before the agent runs", async 
   ])
 })
 
+// `/commits/{sha}` nests the tree under `commit`; `git/commits` returns it at
+// the top level. Reading only the top-level field left `baseTree` undefined on
+// every real run, so no seed was created and each branch started level with its
+// base — no pull request could open.
+test("the seed reads the tree where the commits endpoint puts it", async () => {
+  let seededWith = ""
+  const github = {
+    getRepository: async () => ({ default_branch: "main" }),
+    getRef: async (_ref: unknown, branch: string) =>
+      branch === "main" ? { object: { sha: "abc" } } : null,
+    getCommit: async () => ({
+      sha: "abc",
+      commit: { message: "base", author: { name: "a", date: "2026-01-01T00:00:00Z" }, tree: { sha: "tree-nested" } },
+    }),
+    createCommit: async (_ref: unknown, input: any) => {
+      seededWith = input.tree
+      return { sha: "seeded" }
+    },
+    createRef: async () => ({}),
+    paginate: async () => [],
+    createPull: async () => ({ number: 1, html_url: "u" }),
+  } as any
+
+  await prepareWork(
+    { github, repo: { owner: "o", repo: "r" }, config: DEFAULT_CONFIG },
+    { issueNumber: 3, title: "Fi", body: "" },
+  )
+
+  assert.equal(seededWith, "tree-nested")
+})
+
 // A pull request already open for the branch is the state the flow wants, not a
 // second one to open on every run.
 test("preparing twice does not open a second pull request", async () => {

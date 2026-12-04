@@ -205,10 +205,20 @@ export async function configureIdentity(cwd: string, config: BotConfig) {
  * stale; a failure returns false and the caller can refuse to continue.
  */
 export async function checkoutRemoteBranch(cwd: string, branch: string): Promise<boolean> {
-  const fetched = await git(cwd, ["fetch", "origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`, "--depth", "1"])
-  if (fetched.code !== 0) return false
-  const checked = await git(cwd, ["checkout", "-B", branch, `refs/remotes/origin/${branch}`])
-  return checked.code === 0
+  // A ref created through the API can take a moment to appear to `git fetch`.
+  // The ref is there — `createRef` answered — but the first fetch can come back
+  // with "couldn't find remote ref". Retrying is what separates a race from a
+  // missing branch, and the alternative was refusing a pass that had every right
+  // to run.
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const fetched = await git(cwd, ["fetch", "origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`, "--depth", "1"])
+    if (fetched.code === 0) {
+      const checked = await git(cwd, ["checkout", "-B", branch, `refs/remotes/origin/${branch}`])
+      return checked.code === 0
+    }
+    if (attempt < 4) await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)))
+  }
+  return false
 }
 
 /**

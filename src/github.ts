@@ -384,14 +384,19 @@ export interface PullFile {
 
 export interface Commit {
   sha: string
-  commit: { message: string; author: { name: string; date: string } }
+  commit: {
+    message: string
+    author: { name: string; date: string }
+    /**
+     * The tree this commit snapshots. The `/commits/{sha}` endpoint nests it
+     * under `commit`, while the `git/commits` endpoint returns it at the top
+     * level; the seed that starts a work branch reads both shapes.
+     */
+    tree?: { sha: string }
+  }
   files?: PullFile[]
   stats?: { additions: number; deletions: number; total: number }
-  /**
-   * The tree this commit snapshots, as GitHub returns it. The seed commit that
-   * starts a work branch needs exactly this field — passing the commit's own sha
-   * as the tree is what made every seed fail with "Tree SHA is not a tree object".
-   */
+  /** The tree on a `git/commits` response. */
   tree?: { sha: string }
 }
 
