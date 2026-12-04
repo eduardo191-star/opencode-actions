@@ -67,7 +67,7 @@ export function openLiveLink(options: LiveOptions): LiveLink {
   let socket: WebSocket | null = null
   let closing = false
   let attempt = 0
-  let pendingStatus: { status: "succeeded" | "failed" | "cancelled"; error?: string } | null = null
+  let pendingStatus: { status: "succeeded" | "failed" | "cancelled"; error?: string; answer?: string; durationMs?: number } | null = null
 
   const ticket = async (): Promise<string | null> => {
     const timestamp = String(Date.now())

@@ -72,6 +72,8 @@ export interface ToolPayload {
     status?: "completed" | "error";
     /** Present when `status` is `error`. */
     error?: string;
+    diff?: string;
+    truncated?: number;
 }
 export interface SummaryPayload {
     model?: string;
@@ -89,10 +91,10 @@ export interface TokenCounts {
     cacheWrite?: number;
 }
 /** A trace event as stored, with the ordering the runner assigned it. */
-export interface StoredTraceEvent extends TraceEvent {
+export type StoredTraceEvent = TraceEvent & {
     seq: number;
     at: string;
-}
+};
 /** A row of `runs`, as the API returns it. */
 export interface RunSummary {
     id: number;
@@ -114,6 +116,8 @@ export interface RunSummary {
     tokens: TokenCounts;
     error: string | null;
     answer: string | null;
+    /** The room a page subscribes to for the live view. */
+    traceKey: string | null;
 }
 export interface RunDetail extends RunSummary {
     trace: StoredTraceEvent[];

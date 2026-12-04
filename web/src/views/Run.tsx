@@ -8,23 +8,29 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from "react"
-import { useQuery } from "@tanstack/react-query"
+import { useMutation, useQuery } from "@tanstack/react-query"
 import { Link, useParams } from "react-router-dom"
 import type { StoredTraceEvent } from "@shared/protocol"
-import { runDetail } from "../client"
-import { Metric, Status, Trigger, absolute, when } from "../components/ui"
+import { cancelRun, runDetail } from "../client"
+import { Button, Metric, Status, Trigger, absolute, when } from "../components/ui"
 import { RunMetrics, Trace } from "../components/Trace"
 import { useRoom, type LiveFrame } from "../useRoom"
 
 export function RunView() {
   const { id } = useParams<{ id: string }>()
   const runId = Number(id)
+  const validId = Number.isInteger(runId) && runId > 0
 
   const { data, error, isLoading, refetch } = useQuery({
     queryKey: ["run", runId],
     queryFn: () => runDetail(runId),
-    enabled: Number.isFinite(runId),
+    enabled: validId,
     refetchInterval: (query) => (query.state.data?.run.status === "running" || query.state.data?.run.status === "queued" ? 3000 : false),
+  })
+
+  const cancel = useMutation({
+    mutationFn: () => cancelRun(runId),
+    onSuccess: () => void refetch(),
   })
 
   // Events that arrived over the socket, on top of what the query returned. Keyed
@@ -62,6 +68,7 @@ export function RunView() {
     return [...bySeq.values()].sort((a, b) => a.seq - b.seq)
   }, [data?.trace, live])
 
+  if (!validId) return <p className="rounded-md border border-bad/30 bg-bad/5 px-3 py-2 text-sm text-bad">Invalid run id.</p>
   if (isLoading) return <p className="text-sm text-ink-faint">loading…</p>
   if (error) return <p className="rounded-md border border-bad/30 bg-bad/5 px-3 py-2 text-sm text-bad">{(error as Error).message}</p>
   if (!data) return null
@@ -93,6 +100,16 @@ export function RunView() {
               {room.connected ? "live" : "reconnecting"}
               {room.viewers > 1 && <span className="ml-1">· {room.viewers} watching</span>}
             </span>
+          )}
+          {isLive && (
+            <Button
+              variant="danger"
+              busy={cancel.isPending}
+              onClick={() => cancel.mutate()}
+              className="ml-auto px-2.5 py-1 text-xs"
+            >
+              Cancel
+            </Button>
           )}
         </div>
 

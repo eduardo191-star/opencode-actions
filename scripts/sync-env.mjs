@@ -91,7 +91,7 @@ async function targets() {
     const installation = await api(`/repos/${owner}/${name}/installation`, jwt)
     if (!installation.ok || !installation.data?.id) throw new Error(`the app is not installed on ${owner}/${name}`)
     const token = await api(`/app/installations/${installation.data.id}/access_tokens`, jwt, { method: "POST" })
-    return [{ repo: name, token: token.data?.token }]
+    return [{ owner, repo: name, token: token.data?.token }]
   }
 
   const installations = await api("/app/installations?per_page=100", jwt)
@@ -108,7 +108,7 @@ async function targets() {
       for (const repo of list) {
         if (repo.owner?.login !== installation.account?.login) continue
         if (SKIP_REPOS.has(repo.name)) continue
-        found.push({ repo: repo.name, token })
+        found.push({ owner: repo.owner?.login ?? installation.account?.login, repo: repo.name, token })
       }
       if (list.length < 100) break
     }
@@ -117,12 +117,12 @@ async function targets() {
 }
 
 /** Seal and upload one secret. Throws with GitHub's answer when it refuses. */
-async function putSecret(repo, token, name, value, publicKey) {
+async function putSecret(owner, repo, token, name, value, publicKey) {
   const message = Buffer.from(value, "utf8")
   const sealed = Buffer.alloc(sodium.crypto_box_SEALBYTES + message.length)
   sodium.crypto_box_seal(sealed, message, Buffer.from(publicKey.key, "base64"))
 
-  const put = await api(`/repos/eduardo191-star/${repo}/actions/secrets/${name}`, token, {
+  const put = await api(`/repos/${owner}/${repo}/actions/secrets/${name}`, token, {
     method: "PUT",
     body: JSON.stringify({ encrypted_value: sealed.toString("base64"), key_id: publicKey.key_id }),
   })
@@ -136,10 +136,10 @@ async function retryOnce(entry, value) {
   try {
     // The repository and token are captured by the caller's loop; re-deriving them
     // here would be a second chance to pick the wrong repository.
-    const { repo, token } = retryContext
-    const key = await api(`/repos/eduardo191-star/${repo}/actions/secrets/public-key`, token)
+    const { owner, repo, token } = retryContext
+    const key = await api(`/repos/${owner}/${repo}/actions/secrets/public-key`, token)
     if (!key.ok || !key.data?.key) return false
-    await putSecret(repo, token, entry.name, value, key.data)
+    await putSecret(owner, repo, token, entry.name, value, key.data)
     return true
   } catch {
     return false
@@ -165,9 +165,10 @@ let written = 0
 let unchanged = 0
 let failed = 0
 
-const retryContext = { repo: "", token: "" }
+const retryContext = { owner: "", repo: "", token: "" }
 
-for (const { repo, token } of list) {
+for (const { owner, repo, token } of list) {
+  retryContext.owner = owner
   retryContext.repo = repo
   retryContext.token = token
   const done = []
@@ -181,7 +182,7 @@ for (const { repo, token } of list) {
       if (entry.kind === "variable") {
         // A variable can be read back, so an identical one is skipped and this is
         // cheap to run on every push.
-        const current = await api(`/repos/eduardo191-star/${repo}/actions/variables/${entry.name}`, token)
+        const current = await api(`/repos/${owner}/${repo}/actions/variables/${entry.name}`, token)
         if (current.ok && current.data?.value === value) {
           unchanged += 1
           continue
@@ -192,8 +193,8 @@ for (const { repo, token } of list) {
         }
         const method = current.ok ? "PATCH" : "POST"
         const path = current.ok
-          ? `/repos/eduardo191-star/${repo}/actions/variables/${entry.name}`
-          : `/repos/eduardo191-star/${repo}/actions/variables`
+          ? `/repos/${owner}/${repo}/actions/variables/${entry.name}`
+          : `/repos/${owner}/${repo}/actions/variables`
         const response = await api(path, token, {
           method,
           body: JSON.stringify(current.ok ? { name: entry.name, value } : { name: entry.name, value }),
@@ -209,9 +210,9 @@ for (const { repo, token } of list) {
         continue
       }
 
-      const publicKey = await api(`/repos/eduardo191-star/${repo}/actions/secrets/public-key`, token)
+      const publicKey = await api(`/repos/${owner}/${repo}/actions/secrets/public-key`, token)
       if (!publicKey.ok || !publicKey.data?.key) throw new Error("no public key")
-      await putSecret(repo, token, entry.name, value, publicKey.data)
+      await putSecret(owner, repo, token, entry.name, value, publicKey.data)
       done.push(entry.name)
       written += 1
     } catch (error) {

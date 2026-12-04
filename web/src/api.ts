@@ -41,7 +41,14 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (response.status === 204) return null as T
 
   const text = await response.text()
-  const data = text ? (JSON.parse(text) as unknown) : null
+  let data: unknown = null
+  if (text) {
+    try {
+      data = JSON.parse(text) as unknown
+    } catch {
+      data = null
+    }
+  }
 
   if (!response.ok) {
     const message = (data as { error?: string } | null)?.error ?? response.statusText

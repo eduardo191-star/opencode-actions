@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { existsSync } from "node:fs"
@@ -156,6 +157,9 @@ async function main() {
     return
   }
   const { payload, intent } = read
+  if (process.env.OPENCODE_DASHBOARD_URL && process.env.OPENCODE_TRACE_SECRET && !process.env.OPENCODE_TRACE_KEY) {
+    process.env.OPENCODE_TRACE_KEY = randomUUID()
+  }
 
   log(`event: ${options.event} (action: ${payload.action ?? "n/a"})`)
   if (intent) log(`triage: ${intent.intent}${intent.reason ? ` (${intent.reason})` : ""}`)
@@ -197,8 +201,14 @@ async function readPayload(path?: string): Promise<{ payload: any; intent?: { in
     // The dashboard names the room in the same object. Read here, because this is
     // the one place that sees the whole forwarded shape.
     const inner = data.payload as Record<string, unknown> | null
-    if (inner && typeof inner.traceKey === "string") process.env.OPENCODE_TRACE_KEY = inner.traceKey
-    if (inner && typeof inner.runId === "number") process.env.OPENCODE_RUN_ID = String(inner.runId)
+    const traceKey =
+      (inner && typeof inner.traceKey === "string" && inner.traceKey) ||
+      (typeof data.traceKey === "string" && data.traceKey) ||
+      (typeof data.delivery === "string" && data.delivery) ||
+      ""
+    if (traceKey) process.env.OPENCODE_TRACE_KEY = traceKey
+    const runId = inner && typeof inner.runId === "number" ? inner.runId : typeof data.runId === "number" ? data.runId : undefined
+    if (runId !== undefined) process.env.OPENCODE_RUN_ID = String(runId)
     return { payload: data.payload, intent: data.intent ?? undefined }
   }
   return { payload: data }

@@ -18,7 +18,15 @@
  */
 
 import { createHmac } from "node:crypto"
-import type { TraceEvent } from "./protocol.js"
+import type { RunTrigger, TaskMode, TraceEvent } from "./protocol.js"
+
+export interface TraceMeta {
+  trigger?: RunTrigger
+  threadNumber?: number | null
+  task?: TaskMode | null
+  request?: string | null
+  branch?: string | null
+}
 
 export interface TraceSinkOptions {
   /** Base URL of the dashboard, e.g. `https://bot.echosmart.me`. */
@@ -28,6 +36,14 @@ export interface TraceSinkOptions {
   repository: string
   /** The key the UI subscribes to. Stable per run, so a page can be opened first. */
   traceKey: string
+  /** Existing dashboard row id, if known. */
+  runId?: number
+  /** GitHub Actions run id (`GITHUB_RUN_ID`), for deep links and cancel. */
+  githubRunId?: number
+  /** Run metadata used when auto-creating the row on the first batch. */
+  meta?: TraceMeta
+  /** Starting sequence number (when multiple passes share one trace key). */
+  startSeq?: number
   /** Flush after this many events. */
   batchSize?: number
   /** Or after this long, whichever comes first. */
@@ -72,13 +88,15 @@ export function nullSink(): TraceSink {
  * than five minutes old.
  */
 export function createTraceSink(options: TraceSinkOptions): TraceSink {
-  const batchSize = options.batchSize ?? 40
+  // 15 events * 5 columns = 75 bound parameters, safely under Cloudflare D1's
+  // 100-parameter limit per prepared statement.
+  const batchSize = options.batchSize ?? 15
   const flushMs = options.flushMs ?? 2000
   const base = options.url.replace(/\/+$/, "")
 
   let buffer: TraceEvent[] = []
   let sent = 0
-  let seq = 0
+  let seq = options.startSeq ?? 0
   let timer: NodeJS.Timeout | null = null
   let closing = false
 
@@ -102,6 +120,9 @@ export function createTraceSink(options: TraceSinkOptions): TraceSink {
     const body = JSON.stringify({
       repository: options.repository,
       traceKey: options.traceKey,
+      ...(options.runId ? { runId: options.runId } : {}),
+      ...(options.githubRunId ? { githubRunId: options.githubRunId } : {}),
+      ...(options.meta ? { meta: options.meta } : {}),
       events: events.map((event) => ({ ...event, seq: seq++ })),
       ...(outcome ? { outcome } : {}),
     })

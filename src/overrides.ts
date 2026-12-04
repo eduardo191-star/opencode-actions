@@ -31,6 +31,11 @@ export interface RequestOverrides {
 
 /** Levels this project uses. A wrong one is a typo, not a new level. */
 const REASONING = new Set(["none", "minimal", "low", "medium", "high", "max"])
+const normalizeReasoning = (value: string): string | undefined => {
+  const lower = value.toLowerCase()
+  if (lower === "off") return "none"
+  return REASONING.has(lower) ? lower : undefined
+}
 
 /** `provider/model`, optionally `provider/model#variant`. A bare word is not a model. */
 const MODEL = /^[a-z0-9][\w.-]*\/[\w.-]+(?:#[\w.-]+)?$/i
@@ -54,7 +59,8 @@ export function parseOverrides(body: string): RequestOverrides {
     return ""
   })
   text = text.replace(/--reasoning[=\s]+(\w+)/gi, (_match, value: string) => {
-    if (REASONING.has(value.toLowerCase())) reasoning = value.toLowerCase()
+    const level = normalizeReasoning(value)
+    if (level) reasoning = level
     return ""
   })
 
@@ -71,7 +77,10 @@ export function parseOverrides(body: string): RequestOverrides {
   if (model?.includes("#")) {
     const [name, variant] = model.split("#", 2)
     model = name
-    if (variant && REASONING.has(variant.toLowerCase())) reasoning = variant.toLowerCase()
+    if (variant) {
+      const level = normalizeReasoning(variant)
+      if (level) reasoning = level
+    }
   }
 
   return { model, reasoning, text: text.replace(/[ \t]{2,}/g, " ").replace(/[ \t]+$/gm, "").trim() }

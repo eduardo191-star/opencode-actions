@@ -33,11 +33,13 @@ export function Trace({ events, running }: { events: StoredTraceEvent[]; running
   const [showOutput, setShowOutput] = useState(true)
   const [showAnswer, setShowAnswer] = useState(true)
 
-  const visible = entries.filter((entry) => {
-    if (entry.kind === "reasoning" && !showReasoning) return false
-    if (entry.kind === "tool" && !showOutput) return { ...entry, output: undefined } as TimelineEntry
-    return true
-  })
+  const visible = entries
+    .filter((entry) => !(entry.kind === "reasoning" && !showReasoning))
+    .map((entry) =>
+      entry.kind === "tool" && !showOutput
+        ? { ...entry, output: undefined, outputError: undefined, diff: undefined, diffTruncated: undefined }
+        : entry,
+    )
 
   return (
     <div className="flex flex-col gap-2">
@@ -172,7 +174,7 @@ function ToolLine({ entry }: { entry: TimelineEntry }) {
   if (!tool) return null
   const view = describeTool(tool.name, tool.input)
   const failed = tool.status === "error"
-  const hasOutput = Boolean(entry.output || entry.outputError)
+  const hasOutput = Boolean(entry.output || entry.outputError || entry.diff)
   const [open, setOpen] = useState(failed)
 
   return (

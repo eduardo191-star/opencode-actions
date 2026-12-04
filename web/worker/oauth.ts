@@ -92,6 +92,11 @@ export async function exchangeCode(env: Env, url: URL, code: string): Promise<{ 
 }
 
 export async function fetchUser(token: string): Promise<GithubUser | null> {
+  const result = await fetchUserStatus(token)
+  return result.user
+}
+
+export async function fetchUserStatus(token: string): Promise<{ user: GithubUser | null; unauthorized: boolean }> {
   const response = await fetch(`${API}/user`, {
     headers: {
       accept: "application/vnd.github+json",
@@ -99,8 +104,8 @@ export async function fetchUser(token: string): Promise<GithubUser | null> {
       "user-agent": "opencode-actions-web",
     },
   })
-  if (!response.ok) return null
-  return (await response.json()) as GithubUser
+  if (!response.ok) return { user: null, unauthorized: response.status === 401 }
+  return { user: (await response.json()) as GithubUser, unauthorized: false }
 }
 
 /**
@@ -219,6 +224,8 @@ export function cookieHeader(value: string, secure: boolean): string {
     .join("; ")
 }
 
-export function clearCookieHeader(): string {
-  return `${COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`
+export function clearCookieHeader(secure = false): string {
+  return [`${COOKIE}=`, "Path=/", "HttpOnly", "SameSite=Lax", "Max-Age=0", secure ? "Secure" : ""]
+    .filter(Boolean)
+    .join("; ")
 }

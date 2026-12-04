@@ -30,13 +30,54 @@ export { DeliveryGuard, TokenCache }
 
 const encoder = new TextEncoder()
 
-/** Strip the PEM armour and decode the DER body. */
+/** Wrap PKCS#1 RSAPrivateKey DER bytes inside a PKCS#8 PrivateKeyInfo envelope. */
+function wrapPkcs1InPkcs8(pkcs1) {
+  const der = new Uint8Array(pkcs1)
+  // AlgorithmIdentifier: SEQUENCE { OID 1.2.840.113549.1.1.1 (rsaEncryption), NULL }
+  const algId = new Uint8Array([0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00])
+  const version = new Uint8Array([0x02, 0x01, 0x00])
+
+  const encodeLength = (len) => {
+    if (len < 0x80) return [len]
+    const bytes = []
+    let n = len
+    while (n > 0) {
+      bytes.unshift(n & 0xff)
+      n >>= 8
+    }
+    return [0x80 | bytes.length, ...bytes]
+  }
+
+  const octetLen = encodeLength(der.length)
+  const octet = new Uint8Array(1 + octetLen.length + der.length)
+  octet[0] = 0x04
+  octet.set(octetLen, 1)
+  octet.set(der, 1 + octetLen.length)
+
+  const innerLen = version.length + algId.length + octet.length
+  const seqLen = encodeLength(innerLen)
+  const pkcs8 = new Uint8Array(1 + seqLen.length + innerLen)
+  let offset = 0
+  pkcs8[offset++] = 0x30
+  pkcs8.set(seqLen, offset)
+  offset += seqLen.length
+  pkcs8.set(version, offset)
+  offset += version.length
+  pkcs8.set(algId, offset)
+  offset += algId.length
+  pkcs8.set(octet, offset)
+  return pkcs8.buffer
+}
+
+/** Strip the PEM armour and decode the DER body, wrapping PKCS#1 into PKCS#8 for WebCrypto. */
 function pemToBytes(pem) {
-  const body = pem.replace(/\\n/g, "\n").replace(/-----[^-]+-----/g, "").replace(/\s+/g, "")
+  const normalized = pem.replace(/\\n/g, "\n")
+  const isPkcs1 = /-----BEGIN RSA PRIVATE KEY-----/.test(normalized)
+  const body = normalized.replace(/-----[^-]+-----/g, "").replace(/\s+/g, "")
   const binary = atob(body)
   const bytes = new Uint8Array(binary.length)
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
-  return bytes.buffer
+  return isPkcs1 ? wrapPkcs1InPkcs8(bytes.buffer) : bytes.buffer
 }
 
 function base64url(bytes) {
@@ -100,8 +141,8 @@ export async function appJwt(appId, privateKey, now = Date.now()) {
  *     next commit, which is the one signal a deleted workflow cannot suppress.
  */
 export function shouldInstall(event, payload) {
-  if (event === "installation") return true
-  if (event === "installation_repositories") return true
+  if (event === "installation") return !["deleted", "suspend"].includes(payload?.action)
+  if (event === "installation_repositories") return payload?.action !== "removed"
   if (event === "repository") return true
   // A push only repairs an install that went missing, and a push cannot tell
   // that from the payload. Installing on every push would rewrite the workflows
@@ -213,6 +254,7 @@ export function routingDecision(event, payload, options = {}) {
 
   if (event === "pull_request_review") {
     if (IGNORED_ACTIONS.pull_request_review.includes(action)) return { run: false, reason: action }
+    if (payload?.review?.user?.type === "Bot") return { run: false, reason: "bot's own review" }
     if (!mentionsBot(String(payload?.review?.body ?? ""))) return { run: false, reason: "no mention" }
     return { run: true, event: "pull_request_review" }
   }
@@ -325,13 +367,24 @@ async function cacheToken(env, repo, action, params = {}) {
 }
 
 export async function dispatch(env, repo, eventType, payload) {
-  const minted = await installationToken(env, repo)
+  let minted = await installationToken(env, repo)
   if (minted.error) return { ok: false, status: minted.status, error: minted.error }
 
-  const response = await github(`/repos/${repo}/dispatches`, minted.token, {
+  let response = await github(`/repos/${repo}/dispatches`, minted.token, {
     method: "POST",
     body: JSON.stringify({ event_type: eventType, client_payload: payload }),
   })
+  // If a cached installation token was revoked/invalidated before expiry, drop it
+  // and mint a fresh one once instead of failing deliveries for up to 55 minutes.
+  if (response.status === 401 && minted.cached) {
+    await cacheToken(env, repo, "drop")
+    minted = await installationToken(env, repo)
+    if (minted.error) return { ok: false, status: minted.status, error: minted.error }
+    response = await github(`/repos/${repo}/dispatches`, minted.token, {
+      method: "POST",
+      body: JSON.stringify({ event_type: eventType, client_payload: payload }),
+    })
+  }
   return { ok: response.ok, status: response.status, error: response.ok ? undefined : await response.text() }
 }
 
@@ -347,22 +400,35 @@ export async function dispatch(env, repo, eventType, payload) {
  * request body otherwise: reacting to the issue body would show the reaction on
  * every comment, which says nothing about this one.
  */
-export async function acknowledge(env, repo, payload) {
+export async function acknowledge(env, repo, payload, event) {
   // Reactions attach to comments, not to reviews: GitHub has no endpoint for a
   // review's own reaction, so a review-body mention gets its acknowledgement
   // from the run's reply instead.
   const comment = payload?.comment
   if (!comment?.id) return { acknowledged: false }
-  const subject = `/repos/${repo}/issues/comments/${comment.id}/reactions`
+  const isReviewComment = event === "pull_request_review_comment" || (Boolean(payload?.pull_request) && !payload?.issue)
+  const subject = isReviewComment
+    ? `/repos/${repo}/pulls/comments/${comment.id}/reactions`
+    : `/repos/${repo}/issues/comments/${comment.id}/reactions`
 
-  const minted = await installationToken(env, repo)
+  let minted = await installationToken(env, repo)
   if (minted.error) return { acknowledged: false, error: minted.error }
 
-  const response = await github(subject, minted.token, {
+  let response = await github(subject, minted.token, {
     method: "POST",
     body: JSON.stringify({ content: "eyes" }),
     headers: { accept: "application/vnd.github+json" },
   })
+  if (response.status === 401 && minted.cached) {
+    await cacheToken(env, repo, "drop")
+    minted = await installationToken(env, repo)
+    if (minted.error) return { acknowledged: false, error: minted.error }
+    response = await github(subject, minted.token, {
+      method: "POST",
+      body: JSON.stringify({ content: "eyes" }),
+      headers: { accept: "application/vnd.github+json" },
+    })
+  }
   // A reaction that fails is not worth failing the delivery: the run still works,
   // and GitHub repeats the call when the same reaction is added twice anyway.
   return { acknowledged: response.ok, status: response.status }
@@ -549,29 +615,35 @@ export default {
       }
       try {
         // The dispatch goes to the bot's own repository, which is the only one
-        // that has the Install workflow. The repository named in the payload is
-        // what gets written, so one event installs exactly one repository
-        // instead of re-scanning the whole account.
+        // that has the Install workflow. For a single repository (`repository` or
+        // a 1-repo `installation_repositories`), pass its name so only that one
+        // is installed; for account-wide `installation` or multi-repo grants,
+        // omit `.repository.name` so the installer scans the whole installation.
         const target = env.TARGET_REPO ?? repo
+        const added =
+          event === "installation_repositories"
+            ? payload.repositories_added
+            : event === "installation"
+              ? payload.repositories
+              : null
+        const singleRepo = payload.repository
+          ? { name: payload.repository.name, full_name: payload.repository.full_name }
+          : Array.isArray(added) && added.length === 1
+            ? { name: added[0].name, full_name: added[0].full_name }
+            : null
         // `sync-workflows` when the template changed and every repository has to
         // catch up; `install-requested` when a repository just appeared.
         const kind = payload?.action === "sync" ? "sync-workflows" : "install-requested"
         const result = await dispatch(env, target, kind, {
           reason: `${event}:${payload.action ?? "n/a"}`,
-          // An object, because the workflow reads `.repository.name`. A bare
-          // string made that undefined, and the installer fell back to "every
-          // repository" — the loop this is meant to avoid.
-          repository: {
-            name: payload.repository?.name ?? String(repo).split("/").pop(),
-            full_name: repo,
-          },
+          ...(singleRepo ? { repository: singleRepo } : {}),
         })
         if (!result.ok) {
           console.error(`install dispatch failed: ${result.error}`)
           await releaseDelivery(env, delivery)
           return Response.json({ ok: false, event, error: result.error }, { status: 502 })
         }
-        return Response.json({ ok: true, dispatched: "install-requested", repository: repo }, { status: 202 })
+        return Response.json({ ok: true, dispatched: kind, repository: singleRepo?.full_name ?? "installation" }, { status: 202 })
       } catch (error) {
         console.error(`install dispatch error: ${error.message}`)
         await releaseDelivery(env, delivery)
@@ -586,17 +658,21 @@ export default {
     // 2a. Say "seen" before anything slow happens. The reaction is the only
     // feedback a person gets while a run takes minutes, and placing it here means
     // it arrives even when the dispatch below is slow or fails.
-    const ack = await acknowledge(env, repo, payload)
+    const ack = await acknowledge(env, repo, payload, event)
 
     // 2b. Say what the event wants, here, so the runner does not have to decide.
     // Rules answer most comments; a small model answers the rest. `null` means
     // the CLI decides, which is the behaviour before this existed.
     const intent = await triage(env, event, payload, { useModel: env.AI_CLASSIFY !== "off" })
+    const traceKey = delivery || crypto.randomUUID()
 
     try {
+      const trimmed = trimPayload(event, payload)
+      trimmed.payload.traceKey = traceKey
       const result = await dispatch(env, repo, "bot-event", {
-        ...trimPayload(event, payload),
+        ...trimmed,
         delivery,
+        traceKey,
         intent: intent ?? undefined,
       })
       if (!result.ok) {

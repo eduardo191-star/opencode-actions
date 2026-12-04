@@ -1,6 +1,7 @@
 import { readFile, writeFile, rm } from "node:fs/promises"
 import { workRoot } from "./paths.js"
-import { createTraceSink, nullSink } from "./trace.js"
+import { createTraceSink, nullSink, type TraceMeta } from "./trace.js"
+import type { RunTrigger } from "./protocol.js"
 import { nullLink, openLiveLink } from "./live.js"
 import { traceAdapter } from "./trace-events.js"
 import { join } from "node:path"
@@ -33,7 +34,7 @@ import {
 import { assertBranchWrites, assertWorkflowWrites, checkoutPullBranch, checkoutRemoteBranch, collectWork, commitAll, configureIdentity, enableAgentPush, git, isGeneratedArtifact, push, PushRejected, pushViaApi, sanitize, state } from "./git.js"
 import { guardBranch } from "./git-guard.js"
 import { helpText, canRun, parseInvocation, type ActorContext } from "./commands.js"
-import { ensureBranch, findPullForBranch, implementIssue, issueFromText, prepareWork, workBranch, type PreparedWork } from "./implement.js"
+import { ensureBranch, findPullForBranch, implementIssue, issueFromText, prepareWork, resolveBase, workBranch, type PreparedWork } from "./implement.js"
 import { closeLinkedIssues, commentMerge, mergeWithReason, react, REACTIONS, subjectFor } from "./signals.js"
 import { reviewThreadPrompt, replyToReviewThread, threadContext, wantsFix } from "./review-thread.js"
 import { parseOverrides, resolveModel, type RequestOverrides } from "./overrides.js"
@@ -591,7 +592,24 @@ export async function handleComment(
   const invocation = parseCommandBody(ctx.config, overrides.text)
   if (!invocation) return { skipped: true }
 
-  const actor: ActorContext = { login: input.actor, permission: input.permission, teams: input.teams }
+  let resolvedPermission = input.permission
+  const cmdCfg = bot(config).commands
+  const admins = cmdCfg?.admins ?? []
+  const allowUsers = cmdCfg?.allow_users ?? []
+  const allowTeams = cmdCfg?.allow_teams ?? []
+  if (
+    resolvedPermission === null &&
+    !admins.includes(input.actor) &&
+    allowUsers.length === 0 &&
+    allowTeams.length === 0
+  ) {
+    const collab = await github
+      .get<{ permission?: string }>(`/repos/${repo.owner}/${repo.repo}/collaborators/${encodeURIComponent(input.actor)}/permission`)
+      .catch(() => null)
+    if (collab?.permission) resolvedPermission = collab.permission
+  }
+
+  const actor: ActorContext = { login: input.actor, permission: resolvedPermission, teams: input.teams }
   const allowed = canRun(config, invocation, actor)
   if (!allowed.ok) {
     // Silence is worse than a refusal: a command that is ignored looks like the
@@ -613,6 +631,14 @@ export async function handleComment(
     // comment gets a line only if the request names one explicitly — a silent
     // override would make two answers that differ impossible to explain.
     ctx.log(`overrides: model=${overrides.model ?? "(configured)"} reasoning=${overrides.reasoning ?? "(configured)"}`)
+  }
+
+  if (invocation.command === "stop") {
+    if (permission(config, "comment") === "allow") {
+      await github.comment(repo, input.issueNumber, commandReplyBody(config, "Stopped.", { actor: input.actor, command: "stop" }))
+    }
+    await react(github, repo, subject, REACTIONS.done)
+    return { stopped: true }
   }
 
   if (invocation.command === "help") {
@@ -917,14 +943,7 @@ async function commitCommandWork(
     if (!commit) return null
     assertWorkflowWrites(config, current.changedFiles)
     try {
-      try {
       await push(ctx.workspace, branch, config)
-    } catch (error) {
-      if (!(error instanceof PushRejected)) throw error
-      const rescued = await pushViaApi(ctx.workspace, branch, github, repo, config)
-      if (!rescued) throw error
-      ctx.log(`push rejected; the merge landed through the API as ${rescued.sha.slice(0, 7)}`)
-    }
     } catch (error) {
       if (!(error instanceof PushRejected)) throw error
       const rescued = await pushViaApi(ctx.workspace, branch, github, repo, config)
@@ -1090,6 +1109,9 @@ export async function describePull(ctx: Context, number: number, overrides?: Req
 
 // ------------------------------------------------------------------- helpers
 
+const traceSeqByKey = new Map<string, number>()
+let activeTraceMeta: TraceMeta | undefined
+
 async function runWithPrompt(
   ctx: Context,
   mode: TaskMode,
@@ -1119,14 +1141,49 @@ async function runWithPrompt(
   const traceKey = process.env.OPENCODE_TRACE_KEY ?? ""
   const dashboard = process.env.OPENCODE_DASHBOARD_URL ?? ""
   const secret = process.env.OPENCODE_TRACE_SECRET ?? ""
-  const live = dashboard && secret && traceKey ? openLiveLink({ url: dashboard, secret, traceKey }) : nullLink()
-  let seq = 0
-  const sink = dashboard && secret && traceKey ? createTraceSink({ url: dashboard, secret, repository: `${ctx.repo.owner}/${ctx.repo.repo}`, traceKey }) : nullSink()
+  const runId = process.env.OPENCODE_RUN_ID ? Number(process.env.OPENCODE_RUN_ID) : undefined
+  const githubRunId = process.env.GITHUB_RUN_ID ? Number(process.env.GITHUB_RUN_ID) : undefined
+  const branch = process.env.OPENCODE_WORK_BRANCH || (await git(ctx.workspace, ["rev-parse", "--abbrev-ref", "HEAD"]).then((r) => r.stdout.trim()).catch(() => ""))
+  const meta: TraceMeta = {
+    ...activeTraceMeta,
+    task: activeTraceMeta?.task ?? mode,
+    ...(branch && branch !== "HEAD" ? { branch } : {}),
+  }
+
+  const controller = new AbortController()
+  let cancelledRemotely = false
+  const live = dashboard && secret && traceKey
+    ? openLiveLink({
+        url: dashboard,
+        secret,
+        traceKey,
+        onSignal: (signal) => {
+          if (signal.t === "cancel") {
+            cancelledRemotely = true
+            controller.abort()
+          }
+        },
+      })
+    : nullLink()
+  let seq = traceKey ? (traceSeqByKey.get(traceKey) ?? 0) : 0
+  const sink = dashboard && secret && traceKey
+    ? createTraceSink({
+        url: dashboard,
+        secret,
+        repository: `${ctx.repo.owner}/${ctx.repo.repo}`,
+        traceKey,
+        runId: Number.isFinite(runId) ? runId : undefined,
+        githubRunId: Number.isFinite(githubRunId) ? githubRunId : undefined,
+        meta,
+        startSeq: seq,
+      })
+    : nullSink()
 
   const emit = traceAdapter((event) => {
     live.send(seq, event)
     sink.write(event)
     seq += 1
+    if (traceKey) traceSeqByKey.set(traceKey, seq)
   })
 
   ctx.log(`opencode run (${mode})${model ? ` with ${model}` : ""}`)
@@ -1143,13 +1200,14 @@ async function runWithPrompt(
     auto: true,
     env,
     live: feature(ctx.config, "live_log"),
+    signal: controller.signal,
     observe: emit,
   })
 
   // The last frames, in this order: the outcome, then the sockets closed. A
   // viewer that is told the status and then dropped shows a finished run rather
   // than a broken connection.
-  const outcome = result.ok ? "succeeded" : result.error?.includes("cancel") ? "cancelled" : "failed"
+  const outcome = cancelledRemotely ? "cancelled" : result.ok ? "succeeded" : result.error?.includes("cancel") ? "cancelled" : "failed"
   // The answer goes with the status: the page can show what the run concluded
   // without waiting for the last batch to be stored, and a run whose process is
   // killed right after this has still said what it found.
@@ -1157,7 +1215,7 @@ async function runWithPrompt(
   live.close()
   await sink.close({
     status: outcome,
-    ...(result.ok ? {} : { error: result.error ?? "the run failed" }),
+    ...(result.ok ? {} : { error: result.error ?? (cancelledRemotely ? "cancelled from dashboard" : "the run failed") }),
     ...(result.answer ? { answer: result.answer } : {}),
     ...(result.durationMs ? { durationMs: result.durationMs } : {}),
   })
@@ -1394,7 +1452,9 @@ export async function handleReviewComment(ctx: Context, payload: any) {
 
   // Never answer the bot's own reply, or a thread would grow by itself.
   const self = (process.env.GITHUB_ACTOR ?? "github-actions[bot]").toLowerCase()
-  if (String(comment.user?.login ?? "").toLowerCase() === self) return { skipped: true, reason: "own comment" }
+  if (comment.user?.type === "Bot" || String(comment.user?.login ?? "").toLowerCase() === self) {
+    return { skipped: true, reason: "own comment" }
+  }
 
   const invocation = parseCommandBody(config, comment.body ?? "")
   const fix = wantsFix(comment.body ?? "")
@@ -1437,6 +1497,7 @@ export async function handleReviewComment(ctx: Context, payload: any) {
       base: payload.pull_request.base.ref,
       title: `fix: address review comment on ${comment.path}`,
       body: `Addresses the review comment on \`${comment.path}:${comment.line ?? "?"}\`.`,
+      startSha: result.startSha,
     })
   }
 
@@ -1517,11 +1578,102 @@ export async function reviewPush(ctx: Context, payload: any) {
 export type EventName =
   | "pull_request"
   | "issue_comment"
+  | "pull_request_review"
   | "pull_request_review_comment"
   | "workflow_run"
   | "push"
   | "workflow_dispatch"
+  | "manual"
   | "issues"
+
+function triggerForEvent(event: EventName): RunTrigger {
+  switch (event) {
+    case "issues":
+      return "issue"
+    case "pull_request":
+    case "pull_request_review":
+      return "pull_request"
+    case "issue_comment":
+      return "issue_comment"
+    case "pull_request_review_comment":
+      return "pull_request_review_comment"
+    case "push":
+      return "push"
+    case "workflow_run":
+      return "workflow_run"
+    default:
+      return "manual"
+  }
+}
+
+function requestSummaryForEvent(event: EventName, payload: any): string | undefined {
+  const raw =
+    payload?.request ??
+    payload?.comment?.body ??
+    payload?.review?.body ??
+    payload?.issue?.title ??
+    payload?.pull_request?.title ??
+    payload?.workflow_run?.name ??
+    undefined
+  return raw ? String(raw).slice(0, 2000) : undefined
+}
+
+/**
+ * Run a manual implementation launched from the dashboard without an existing issue.
+ * Creates a working branch, lets the agent commit and push, and opens a draft PR.
+ */
+async function implementManual(ctx: Context, instruction: string, overrides?: RequestOverrides, runId?: number) {
+  const { github, repo, config } = ctx
+  if (permission(config, "manage_branches") !== "allow" || permission(config, "push_pr_branch") !== "allow") {
+    return { rejected: "manage_branches and push_pr_branch must be allowed" }
+  }
+  const base = await resolveBase(github, repo, config)
+  const prefix = bot(config).work_branch_prefix ?? "opencode/"
+  const branch = `${prefix}manual-${runId ?? Date.now()}`
+  assertBranchWrites(config, branch)
+
+  const headRef = await github.getRef(repo, base).catch(() => null)
+  if (headRef) await github.createRef(repo, branch, headRef.object.sha).catch(() => {})
+  await configureIdentity(ctx.workspace, config)
+  await enableAgentPush(ctx.workspace)
+  if (!(await checkoutRemoteBranch(ctx.workspace, branch))) {
+    await git(ctx.workspace, ["checkout", "-B", branch]).catch(() => null)
+  }
+
+  const compiled = compileConfig(config, { mode: "implement", workspace: ctx.workspace })
+  const prompt = `# Task: implement requested change\n\nBranch: \`${branch}\` (already checked out; the base is \`${base}\`)\n\n## Request\n\n${instruction || "Inspect the repository and apply the requested change."}\n\n## Delivering the change\n\nCommit the files this task changed and push the branch yourself:\n\n\`\`\`sh\ngit add <the files you changed>\ngit commit -m "<what changed and why>"\ngit push origin HEAD\n\`\`\``
+
+  await guardBranch(ctx.workspace, branch)
+  const previousBranch = process.env.OPENCODE_WORK_BRANCH
+  process.env.OPENCODE_WORK_BRANCH = branch
+  let result: Awaited<ReturnType<typeof runWithPrompt>>
+  try {
+    result = await runWithPrompt(ctx, "implement", prompt, compiled.content, overrides)
+  } finally {
+    if (previousBranch === undefined) delete process.env.OPENCODE_WORK_BRANCH
+    else process.env.OPENCODE_WORK_BRANCH = previousBranch
+  }
+
+  const tree = await state(ctx.workspace)
+  const head = await git(ctx.workspace, ["rev-parse", "HEAD"]).then((r) => r.stdout.trim()).catch(() => result.startSha)
+  const moved = Boolean(head) && head !== result.startSha
+  if (!moved && !tree.dirty) return { unchanged: true, branch, pr: null, text: spoken(result) }
+
+  if (tree.dirty) {
+    await commitAll(ctx.workspace, (result.resultJson as any)?.commit_message ?? `feat: ${instruction.slice(0, 60) || "manual run"}`, config)
+  }
+  assertWorkflowWrites(config, tree.changedFiles)
+  await ensureBranch(github, repo, branch, base, ctx.workspace, config)
+
+  const pull = await github.createPull(repo, {
+    title: ((result.resultJson as any)?.pr_title ?? instruction.split("\n")[0] ?? "Manual change").slice(0, 200),
+    head: branch,
+    base,
+    body: ((result.resultJson as any)?.summary ?? spoken(result)) || "Implemented from dashboard.",
+    draft: true,
+  })
+  return { implemented: true, branch, pr: pull.number }
+}
 
 /** Route a decoded GitHub event to the matching handler. */
 /**
@@ -1534,7 +1686,14 @@ export type EventName =
  * branch, and one that reads as a change goes straight to the implementer.
  */
 export async function dispatch(ctx: Context, event: EventName, payload: any, triage?: { intent: string; reason?: string }) {
-  switch (event) {
+  const previousMeta = activeTraceMeta
+  activeTraceMeta = {
+    trigger: triggerForEvent(event),
+    threadNumber: payload?.issue?.number ?? payload?.pull_request?.number ?? payload?.threadNumber ?? null,
+    request: requestSummaryForEvent(event, payload) ?? null,
+  }
+  try {
+    switch (event) {
     case "pull_request": {
       const action = payload.action
       if (!["opened", "reopened", "synchronize", "ready_for_review"].includes(action)) return { skipped: true }
@@ -1592,6 +1751,19 @@ export async function dispatch(ctx: Context, event: EventName, payload: any, tri
       if (payload.action === "reopened") return handleIssue(ctx, payload.issue.number, "triage")
       return { skipped: true }
     }
+    case "pull_request_review": {
+      if (payload.action !== "submitted") return { skipped: true }
+      if (payload.review?.user?.type === "Bot") return { skipped: true, reason: "bot's own review" }
+      if (!payload.pull_request?.number || !payload.review?.body) return { skipped: true }
+      return handleComment(ctx, {
+        body: payload.review.body,
+        actor: payload.review.user.login,
+        issueNumber: payload.pull_request.number,
+        kind: "pull_request",
+        permission: null,
+        teams: [],
+      })
+    }
     case "pull_request_review_comment": {
       if (payload.action !== "created") return { skipped: true }
       if (!feature(ctx.config, "review_comments")) return { skipped: true }
@@ -1607,6 +1779,61 @@ export async function dispatch(ctx: Context, event: EventName, payload: any, tri
       if (!payload.commits?.length) return { skipped: true, reason: "no commits in the push" }
       return reviewPush(ctx, payload)
     }
+    case "manual": {
+      const command = String(payload.command ?? payload.task ?? "implement")
+      const threadNumber = Number(payload.issue?.number ?? payload.pull_request?.number ?? payload.threadNumber ?? 0) || undefined
+      const requestText = String(payload.request ?? "")
+      const overrides = parseOverrides(requestText)
+      const followUp = overrides.text || undefined
+
+      if (command === "review") {
+        if (!threadNumber) return { skipped: true, reason: "review requires a pull request number" }
+        return reviewPullRequest(ctx, { prNumber: threadNumber, extra: followUp, requested: true, overrides })
+      }
+      if (command === "describe") {
+        if (!threadNumber) return { skipped: true, reason: "describe requires a pull request number" }
+        return describePull(ctx, threadNumber, overrides)
+      }
+      if (command === "implement") {
+        if (threadNumber) {
+          const issue = await ctx.github.getIssue(ctx.repo, threadNumber).catch(() => null)
+          if (issue?.pull_request) return implementOnBranch(ctx, threadNumber, followUp ?? "", overrides)
+          return handleIssue(ctx, threadNumber, "implement", { overrides, followUp })
+        }
+        return implementManual(ctx, followUp ?? "", overrides, payload.runId)
+      }
+      if (command === "triage" || command === "answer" || command === "issues") {
+        const mode = command === "triage" ? "triage" : "answer"
+        if (threadNumber) return handleIssue(ctx, threadNumber, mode, { overrides, followUp })
+        const compiled = compileConfig(ctx.config, { mode: "issues", workspace: ctx.workspace })
+        const result = await runWithPrompt(ctx, "issues", followUp || "Inspect the repository and answer.", compiled.content, overrides)
+        return { answered: true, text: spoken(result) }
+      }
+      if (command === "autofix") {
+        if (!threadNumber) return { skipped: true, reason: "autofix requires a workflow run id" }
+        return handleWorkflowFailure(ctx, threadNumber)
+      }
+      // fix | test | docs | commands
+      if (threadNumber) {
+        const issue = await ctx.github.getIssue(ctx.repo, threadNumber).catch(() => null)
+        const prefix = bot(ctx.config).commands?.prefix ?? "/bot"
+        const cmdWord = command === "commands" ? "" : command
+        const body = [prefix, cmdWord, requestText].filter(Boolean).join(" ")
+        return handleComment(ctx, {
+          body,
+          actor: String(payload.actor ?? "opencode"),
+          issueNumber: threadNumber,
+          kind: issue?.pull_request ? "pull_request" : "issue",
+          permission: "write",
+          teams: [],
+        })
+      }
+      const writes = command === "fix" || command === "test" || command === "docs"
+      if (writes) return implementManual(ctx, followUp ?? `Run ${command} task.`, overrides, payload.runId)
+      const compiled = compileConfig(ctx.config, { mode: "commands", workspace: ctx.workspace, writes: false })
+      const result = await runWithPrompt(ctx, "commands", followUp || "Inspect the repository and answer.", compiled.content, overrides)
+      return { answered: true, text: spoken(result) }
+    }
     case "workflow_dispatch": {
       const command = payload.inputs?.command ?? "review"
       if (command === "review" && payload.inputs?.pr) {
@@ -1619,5 +1846,8 @@ export async function dispatch(ctx: Context, event: EventName, payload: any, tri
     }
     default:
       return { skipped: true }
+    }
+  } finally {
+    activeTraceMeta = previousMeta
   }
 }

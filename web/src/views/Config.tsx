@@ -96,8 +96,9 @@ function Editor({ repository, onSaved }: { repository: string; onSaved: () => vo
         ...(message.trim() ? { message: message.trim() } : {}),
         ...(branch.trim() ? { branch: branch.trim() } : {}),
       }),
-    onSuccess: () => {
+    onSuccess: (result) => {
       setMessage("")
+      setLoaded((previous) => (previous ? { ...previous, body: draft, sha: result.sha } : previous))
       onSaved()
       queryClient.invalidateQueries({ queryKey: ["revisions", repository] })
     },

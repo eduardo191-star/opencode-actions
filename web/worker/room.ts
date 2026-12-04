@@ -73,7 +73,17 @@ export class Room implements DurableObject {
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url)
 
-    if (request.headers.get("upgrade") !== "websocket") {
+    if (request.method === "POST" && url.pathname === "/cancel") {
+      const from = url.searchParams.get("from") ?? undefined
+      await this.ctx.storage.put("status", "cancelled")
+      await this.ctx.storage.put("open", false)
+      await this.ctx.storage.deleteAlarm()
+      this.broadcast("runner", JSON.stringify({ t: "cancel", ...(from ? { from } : {}) }))
+      this.broadcast("viewer", JSON.stringify({ t: "status", status: "cancelled" } satisfies Frame))
+      return Response.json({ ok: true })
+    }
+
+    if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
       // A plain GET is the room's state, which is what a page uses to decide
       // whether a run is live before opening a socket.
       return this.state()
@@ -118,6 +128,10 @@ export class Room implements DurableObject {
       // A run that is reconnecting cancels the death check the previous socket
       // scheduled. Without this, a network blip would mark a healthy run failed.
       await this.ctx.storage.deleteAlarm()
+      const currentStatus = await this.ctx.storage.get<string>("status")
+      if (!currentStatus || currentStatus === "running") {
+        await this.ctx.storage.put("status", "running")
+      }
     }
 
     // A viewer joining a run already in progress gets the recent history first,
@@ -172,6 +186,8 @@ export class Room implements DurableObject {
     if (player.role === "runner") {
       switch (frame.t) {
         case "event": {
+          const currentStatus = await this.ctx.storage.get<string>("status")
+          if (!currentStatus) await this.ctx.storage.put("status", "running")
           const recent = (await this.ctx.storage.get<{ seq: number; e: TraceEvent }[]>("recent")) ?? []
           recent.push({ seq: frame.seq, e: frame.e })
           // Bounded: past a few hundred events the ring is not what a late viewer
@@ -215,8 +231,14 @@ export class Room implements DurableObject {
   async webSocketClose(socket: WebSocket, code: number): Promise<void> {
     const player = socket.deserializeAttachment() as Player | null
     // Required by the hibernation API: the socket has to be closed here or it
-    // lingers in the object's set.
-    socket.close(code === 1000 || code === 1005 ? 1000 : code, "closing")
+    // lingers in the object's set. WebCrypto/Workers only allow 1000 or 3000-4999
+    // in `close()`; passing 1001 or 1006 throws before cleanup runs.
+    const safeCode = code === 1000 || (code >= 3000 && code <= 4999) ? code : 1000
+    try {
+      socket.close(safeCode, "closing")
+    } catch {
+      /* already closed */
+    }
 
     if (player?.role === "runner" && this.ctx.getWebSockets("runner").length === 0) {
       await this.ctx.storage.put("open", false)
@@ -284,7 +306,11 @@ export class Room implements DurableObject {
   }
 
   async webSocketError(socket: WebSocket): Promise<void> {
-    socket.close(1011, "socket error")
+    try {
+      socket.close(1000, "socket error")
+    } catch {
+      /* already closed */
+    }
     this.broadcastViewers()
   }
 

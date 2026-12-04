@@ -197,15 +197,51 @@ function base64urlBytes(bytes: Uint8Array): string {
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
 }
 
+function wrapPkcs1InPkcs8(pkcs1: ArrayBuffer): ArrayBuffer {
+  const der = new Uint8Array(pkcs1)
+  const algId = new Uint8Array([0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00])
+  const version = new Uint8Array([0x02, 0x01, 0x00])
+
+  const encodeLength = (len: number): number[] => {
+    if (len < 0x80) return [len]
+    const bytes: number[] = []
+    let n = len
+    while (n > 0) {
+      bytes.unshift(n & 0xff)
+      n >>= 8
+    }
+    return [0x80 | bytes.length, ...bytes]
+  }
+
+  const octetLen = encodeLength(der.length)
+  const octet = new Uint8Array(1 + octetLen.length + der.length)
+  octet[0] = 0x04
+  octet.set(octetLen, 1)
+  octet.set(der, 1 + octetLen.length)
+
+  const innerLen = version.length + algId.length + octet.length
+  const seqLen = encodeLength(innerLen)
+  const pkcs8 = new Uint8Array(1 + seqLen.length + innerLen)
+  let offset = 0
+  pkcs8[offset++] = 0x30
+  pkcs8.set(seqLen, offset)
+  offset += seqLen.length
+  pkcs8.set(version, offset)
+  offset += version.length
+  pkcs8.set(algId, offset)
+  offset += algId.length
+  pkcs8.set(octet, offset)
+  return pkcs8.buffer
+}
+
 function pemToDer(pem: string): ArrayBuffer {
-  const body = pem
-    .replace(/-----BEGIN [^-]+-----/, "")
-    .replace(/-----END [^-]+-----/, "")
-    .replace(/\s/g, "")
+  const normalized = pem.replace(/\\n/g, "\n")
+  const isPkcs1 = /-----BEGIN RSA PRIVATE KEY-----/.test(normalized)
+  const body = normalized.replace(/-----[^-]+-----/g, "").replace(/\s/g, "")
   const binary = atob(body)
   const bytes = new Uint8Array(binary.length)
   for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
-  return bytes.buffer
+  return isPkcs1 ? wrapPkcs1InPkcs8(bytes.buffer) : bytes.buffer
 }
 
 export interface Installation {

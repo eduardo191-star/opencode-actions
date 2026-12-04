@@ -97,6 +97,10 @@ function TopBar({ login, avatarUrl, name }: { login: string; avatarUrl: string |
                 <NavLink
                   key={repo.fullName}
                   to={`/r/${repo.fullName}`}
+                  onClick={(event) => {
+                    const details = event.currentTarget.closest("details")
+                    if (details) details.open = false
+                  }}
                   className="block px-3 py-2 text-sm text-ink-dim transition-colors hover:bg-surface-sunken hover:text-ink"
                 >
                   <span className="break-anywhere font-mono text-[13px]">{repo.fullName}</span>

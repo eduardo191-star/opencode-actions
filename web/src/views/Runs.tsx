@@ -125,7 +125,10 @@ function RunList({ runs }: { runs: Run[] }) {
                     {run.model ?? "—"}
                   </td>
                   <td className="hidden px-3 py-2.5 text-right font-mono text-[13px] text-ink-faint lg:table-cell">
-                    {run.tokens.input ? compact((run.tokens.input ?? 0) + (run.tokens.output ?? 0)) : "—"}
+                    {(() => {
+                      const total = (run.tokens.input ?? 0) + (run.tokens.output ?? 0) + (run.tokens.reasoning ?? 0)
+                      return total > 0 ? compact(total) : "—"
+                    })()}
                   </td>
                   <td className="hidden px-3 py-2.5 text-right font-mono text-[13px] text-ink-faint lg:table-cell">
                     {cost(run.costUsd)}

@@ -30,6 +30,7 @@ import {
   destroySession,
   exchangeCode,
   fetchUser,
+  fetchUserStatus,
   readSession,
   sqliteNow,
   type Env,
@@ -37,6 +38,7 @@ import {
 } from "./oauth.js"
 import { constantTimeEqual, randomId } from "./crypto.js"
 import {
+  cancelRun,
   dispatchBot,
   listRuns,
   listUserRepos,
@@ -45,7 +47,7 @@ import {
   writeFile,
   type Repo,
 } from "./github.js"
-import type { RunStatus, RunSummary, StoredTraceEvent, TraceEvent, Viewer } from "../shared/protocol.js"
+import type { RunStatus, RunSummary, RunTrigger, StoredTraceEvent, TaskMode, TokenCounts, TraceEvent, Viewer } from "../shared/protocol.js"
 
 export interface Variables {
   session: Session
@@ -77,7 +79,8 @@ const CANONICAL = "bot.echosmart.me"
 
 app.use("*", async (c, next) => {
   const url = new URL(c.req.url)
-  if (url.hostname !== CANONICAL && !url.pathname.startsWith("/api/health")) {
+  const isLocal = url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]"
+  if (!isLocal && url.hostname !== CANONICAL && !url.pathname.startsWith("/api/health")) {
     // `308` keeps the method and body; a plain `301` would turn a POST into a GET
     // in some clients.
     return c.redirect(`https://${CANONICAL}${url.pathname}${url.search}`, 308)
@@ -102,6 +105,59 @@ async function requireSession(c: { env: Env; req: { raw: Request } }): Promise<S
  * that imports the bot's own `TASK_MODES`.
  */
 const TASKS = ["review", "issues", "autofix", "commands", "describe", "implement"] as const
+const LAUNCH_COMMANDS = new Set(["implement", "review", "fix", "test", "docs", "triage", "answer", "describe", "issues", "autofix", "commands"])
+const REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
+
+function taskModeFor(requested?: string): TaskMode {
+  if (requested === "fix" || requested === "test" || requested === "docs" || requested === "commands") return "commands"
+  if (requested === "triage" || requested === "answer" || requested === "issues") return "issues"
+  if (requested && (TASKS as readonly string[]).includes(requested)) return requested as TaskMode
+  return "commands"
+}
+
+function assertValidRepo(value: string): string {
+  const trimmed = value.trim()
+  if (!REPO_PATTERN.test(trimmed) || trimmed.includes("..")) {
+    throw new HTTPException(400, { message: "invalid repository name" })
+  }
+  return trimmed
+}
+
+function parsePositiveInt(value: string): number {
+  const parsed = Number(value)
+  if (!Number.isInteger(parsed) || parsed <= 0) throw new HTTPException(400, { message: "invalid id" })
+  return parsed
+}
+
+function parseLimit(raw: string | undefined, fallback = 50): number {
+  const parsed = Number(raw ?? fallback)
+  if (!Number.isFinite(parsed)) return fallback
+  return Math.max(1, Math.min(Math.trunc(parsed), 200))
+}
+
+async function parseJson<T>(request: { text(): Promise<string> }): Promise<T> {
+  try {
+    return JSON.parse(await request.text()) as T
+  } catch {
+    throw new HTTPException(400, { message: "invalid JSON body" })
+  }
+}
+
+function freshTimestamp(raw: string, maxSkewMs: number): boolean {
+  if (!raw) return false
+  const parsed = Number(raw)
+  return Number.isFinite(parsed) && Math.abs(Date.now() - parsed) <= maxSkewMs
+}
+
+async function canAccessRepo(token: string, repository: string, known: Set<string>, cache: Map<string, boolean>): Promise<boolean> {
+  const key = repository.toLowerCase()
+  if (known.has(key)) return true
+  const cached = cache.get(key)
+  if (cached !== undefined) return cached
+  const allowed = Boolean(await userPermission(token, repository))
+  cache.set(key, allowed)
+  return allowed
+}
 
 /** A thread number or `null`, from a string that GitHub sent. */
 function numberOrNull(value: unknown): number | null {
@@ -191,14 +247,19 @@ app.get("/api/auth/callback", async (c) => {
 app.post("/api/auth/logout", async (c) => {
   const session = await readSession(c.env, getCookie(c, "oc_session"))
   if (session) await destroySession(c.env, session.sessionId)
-  c.header("Set-Cookie", clearCookieHeader())
+  c.header("Set-Cookie", clearCookieHeader(new URL(c.req.url).protocol === "https:"))
   return c.json({ ok: true })
 })
 
 app.get("/api/me", async (c) => {
   const session = await readSession(c.env, getCookie(c, "oc_session"))
   if (!session) return c.json({ viewer: null }, 200)
-  const user = await fetchUser(session.token)
+  const { user, unauthorized } = await fetchUserStatus(session.token)
+  if (unauthorized) {
+    await destroySession(c.env, session.sessionId)
+    c.header("Set-Cookie", clearCookieHeader(new URL(c.req.url).protocol === "https:"))
+    return c.json({ viewer: null }, 200)
+  }
   const viewer: Viewer = {
     login: session.login,
     name: user?.name ?? null,
@@ -264,18 +325,28 @@ async function assertCanConfigure(session: Session, repository: string): Promise
 
 app.get("/api/runs", async (c) => {
   const session = await requireSession(c)
-  const repository = c.req.query("repository")
-  const limit = Math.min(Number(c.req.query("limit") ?? 50), 200)
+  const rawRepository = c.req.query("repository")
+  const limit = parseLimit(c.req.query("limit"), 50)
 
-  if (!repository) {
-    const rows = await c.env.DB.prepare(
-      `SELECT * FROM runs ORDER BY started_at DESC LIMIT ?`,
-    )
-      .bind(limit)
-      .all<Record<string, unknown>>()
-    return c.json({ runs: (rows.results ?? []).map(runsFrom) })
+  if (!rawRepository) {
+    const [rows, userRepos] = await Promise.all([
+      c.env.DB.prepare(`SELECT * FROM runs ORDER BY started_at DESC LIMIT ?`).bind(Math.min(limit * 3, 200)).all<Record<string, unknown>>(),
+      listUserRepos(session.token),
+    ])
+    const known = new Set(userRepos.map((repo) => repo.full_name.toLowerCase()))
+    const cache = new Map<string, boolean>()
+    const visible: RunSummary[] = []
+    for (const row of rows.results ?? []) {
+      const repoName = String(row.repository)
+      if (await canAccessRepo(session.token, repoName, known, cache)) {
+        visible.push(runsFrom(row))
+        if (visible.length >= limit) break
+      }
+    }
+    return c.json({ runs: visible })
   }
 
+  const repository = assertValidRepo(rawRepository)
   // Reading the run list is allowed for anyone who can see the repository.
   if (!(await userPermission(session.token, repository))) {
     throw new HTTPException(403, { message: `you cannot see ${repository}` })
@@ -289,7 +360,7 @@ app.get("/api/runs", async (c) => {
 
 app.get("/api/runs/:id", async (c) => {
   const session = await requireSession(c)
-  const id = Number(c.req.param("id"))
+  const id = parsePositiveInt(c.req.param("id"))
 
   const run = await c.env.DB.prepare("SELECT * FROM runs WHERE id = ?").bind(id).first<Record<string, unknown>>()
   if (!run) throw new HTTPException(404, { message: "no such run" })
@@ -319,7 +390,7 @@ app.get("/api/runs/:id", async (c) => {
  */
 app.post("/api/runs", async (c) => {
   const session = await requireSession(c)
-  const body = await c.req.json<{
+  const body = await parseJson<{
     repository?: string
     task?: string
     threadNumber?: number
@@ -327,14 +398,20 @@ app.post("/api/runs", async (c) => {
     model?: string
     reasoning?: string
     agent?: string
-  }>()
+  }>(c.req)
 
-  const repository = body.repository
-  if (!repository) throw new HTTPException(400, { message: "repository is required" })
+  if (!body.repository) throw new HTTPException(400, { message: "repository is required" })
+  const repository = assertValidRepo(body.repository)
   await assertCanConfigure(session, repository)
 
-  const task = body.task && (TASKS as readonly string[]).includes(body.task) ? body.task : "commands"
-  const overrides = [body.model ? `--model ${body.model}` : "", body.reasoning ? `--reasoning ${body.reasoning}` : ""]
+  const threadNumber = body.threadNumber === undefined ? null : numberOrNull(body.threadNumber)
+  if (body.threadNumber !== undefined && threadNumber === null) {
+    throw new HTTPException(400, { message: "threadNumber must be a positive integer" })
+  }
+
+  const requestedCommand = body.task && LAUNCH_COMMANDS.has(body.task) ? body.task : "implement"
+  const task = taskModeFor(requestedCommand)
+  const overrides = [body.model ? `--model ${body.model.trim()}` : "", body.reasoning ? `--reasoning ${body.reasoning.trim()}` : ""]
     .filter(Boolean)
     .join(" ")
   const request = [body.request ?? "", overrides].filter(Boolean).join(" ")
@@ -346,8 +423,8 @@ app.post("/api/runs", async (c) => {
   )
     .bind(
       repository,
-      body.threadNumber ? "issue" : "manual",
-      body.threadNumber ?? null,
+      threadNumber ? "issue" : "manual",
+      threadNumber,
       task,
       body.agent ?? null,
       body.model ?? null,
@@ -364,9 +441,13 @@ app.post("/api/runs", async (c) => {
     payload: {
       action: "created",
       repository: { full_name: repository, name: repository.split("/")[1], owner: { login: repository.split("/")[0] } },
-      issue: body.threadNumber ? { number: body.threadNumber } : undefined,
+      issue: threadNumber ? { number: threadNumber } : undefined,
+      threadNumber: threadNumber ?? undefined,
       request,
       task,
+      command: requestedCommand,
+      agent: body.agent,
+      actor: session.login,
       traceKey,
       runId,
     },
@@ -386,10 +467,20 @@ app.post("/api/runs", async (c) => {
 
 app.post("/api/runs/:id/cancel", async (c) => {
   const session = await requireSession(c)
-  const id = Number(c.req.param("id"))
-  const run = await c.env.DB.prepare("SELECT repository, github_run_id FROM runs WHERE id = ?").bind(id).first<{ repository: string; github_run_id: number | null }>()
+  const id = parsePositiveInt(c.req.param("id"))
+  const run = await c.env.DB.prepare("SELECT repository, github_run_id, trace_key FROM runs WHERE id = ?")
+    .bind(id)
+    .first<{ repository: string; github_run_id: number | null; trace_key: string | null }>()
   if (!run) throw new HTTPException(404, { message: "no such run" })
   await assertCanConfigure(session, run.repository)
+
+  if (run.github_run_id) {
+    await cancelRun(session.token, run.repository, run.github_run_id).catch(() => false)
+  }
+  if (run.trace_key) {
+    const stub = c.env.ROOM.get(c.env.ROOM.idFromName(run.trace_key))
+    await stub.fetch(`https://room/cancel?from=${encodeURIComponent(session.login)}`, { method: "POST" }).catch(() => null)
+  }
 
   await c.env.DB.prepare(`UPDATE runs SET status = 'cancelled', finished_at = ? WHERE id = ?`).bind(sqliteNow(), id).run()
   return c.json({ ok: true })
@@ -398,10 +489,11 @@ app.post("/api/runs/:id/cancel", async (c) => {
 /** The Actions runs for a repository, for the live status GitHub owns. */
 app.get("/api/actions", async (c) => {
   const session = await requireSession(c)
-  const repository = c.req.query("repository")
-  if (!repository) throw new HTTPException(400, { message: "repository is required" })
+  const rawRepository = c.req.query("repository")
+  if (!rawRepository) throw new HTTPException(400, { message: "repository is required" })
+  const repository = assertValidRepo(rawRepository)
   if (!(await userPermission(session.token, repository))) throw new HTTPException(403, { message: "no access" })
-  const runs = await listRuns(session.token, repository, Number(c.req.query("limit") ?? 15))
+  const runs = await listRuns(session.token, repository, parseLimit(c.req.query("limit"), 15))
   return c.json({ runs })
 })
 
@@ -425,7 +517,7 @@ app.post("/api/trace", async (c) => {
 
   // Five minutes: long enough for a slow network, short enough that a request
   // captured in a log cannot be useful later.
-  if (!timestamp || Math.abs(Date.now() - Number(timestamp)) > 5 * 60 * 1000) {
+  if (!freshTimestamp(timestamp, 5 * 60 * 1000)) {
     throw new HTTPException(401, { message: "stale trace request" })
   }
 
@@ -434,53 +526,98 @@ app.post("/api/trace", async (c) => {
     throw new HTTPException(401, { message: "bad trace signature" })
   }
 
-  const payload = JSON.parse(body) as {
+  let payload: {
     repository: string
     traceKey: string
     runId?: number
+    githubRunId?: number
+    meta?: {
+      trigger?: RunTrigger
+      threadNumber?: number | null
+      task?: TaskMode | null
+      request?: string | null
+      branch?: string | null
+    }
     events: TraceEvent[]
     /** Present only on the final batch: how the run ended. */
     outcome?: { status: "succeeded" | "failed" | "cancelled"; error?: string; answer?: string; durationMs?: number }
+  }
+  try {
+    payload = JSON.parse(body)
+  } catch {
+    throw new HTTPException(400, { message: "invalid JSON body" })
   }
   if (!payload.repository || !payload.traceKey || !Array.isArray(payload.events)) {
     throw new HTTPException(400, { message: "repository, traceKey and events are required" })
   }
 
-  const run = await findOrCreateRun(c.env, payload.repository, payload.traceKey, payload.runId)
+  const run = await findOrCreateRun(c.env, payload.repository, payload.traceKey, payload.runId, payload.githubRunId, payload.meta)
   if (!run) throw new HTTPException(500, { message: "could not record the run" })
 
-  if (payload.events.length) {
-    // Five columns, five markers. Four here is what made every ingest fail with a
-    // binding count mismatch the handler could only report as a 500.
-    const placeholders = payload.events.map(() => "(?, ?, ?, ?, ?)").join(",")
-    const statement = c.env.DB.prepare(`INSERT INTO trace_events (run_id, seq, kind, payload, at) VALUES ${placeholders}`)
-    const values: unknown[] = []
-    for (const event of payload.events) {
-      const raw = event as TraceEvent & { seq?: number }
-      values.push(run.id, raw.seq ?? 0, raw.kind, JSON.stringify(raw.payload), sqliteNow())
-    }
-    await statement.bind(...values).run()
+  // Check which seqs are already stored so a retried or multi-pass batch neither
+  // fails the UNIQUE constraint nor double-counts tokens/cost in `summarise`.
+  const incomingSeqs = payload.events.map((event) => (event as TraceEvent & { seq?: number }).seq ?? 0)
+  const existingSeqs = new Set<number>()
+  if (incomingSeqs.length) {
+    const minSeq = Math.min(...incomingSeqs)
+    const maxSeq = Math.max(...incomingSeqs)
+    const existing = await c.env.DB.prepare("SELECT seq FROM trace_events WHERE run_id = ? AND seq BETWEEN ? AND ?")
+      .bind(run.id, minSeq, maxSeq)
+      .all<{ seq: number }>()
+    for (const row of existing.results ?? []) existingSeqs.add(row.seq)
   }
 
-  // The last step's numbers are the run's numbers, and the text after it is the
-  // answer. Written on every batch so a run that dies still shows what it reached.
-  const summary = summarise(payload.events)
+  const freshEvents = payload.events.filter((event) => !existingSeqs.has((event as TraceEvent & { seq?: number }).seq ?? 0))
+
+  if (freshEvents.length) {
+    // D1 caps bound parameters at 100 per prepared statement. Five columns per
+    // event means 15 rows = 75 parameters, batched into one round trip.
+    const CHUNK = 15
+    const now = sqliteNow()
+    const statements: D1PreparedStatement[] = []
+    for (let offset = 0; offset < freshEvents.length; offset += CHUNK) {
+      const slice = freshEvents.slice(offset, offset + CHUNK)
+      const placeholders = slice.map(() => "(?, ?, ?, ?, ?)").join(",")
+      const values: unknown[] = []
+      for (const event of slice) {
+        const raw = event as TraceEvent & { seq?: number }
+        values.push(run.id, raw.seq ?? 0, raw.kind, JSON.stringify(raw.payload), now)
+      }
+      statements.push(
+        c.env.DB.prepare(`INSERT OR IGNORE INTO trace_events (run_id, seq, kind, payload, at) VALUES ${placeholders}`).bind(...values),
+      )
+    }
+    await c.env.DB.batch(statements)
+  }
+
+  // Accumulate each step's cost and tokens across batches rather than overwriting
+  // earlier steps. Written on every batch so a run that dies shows progress.
+  const summary = summarise(freshEvents)
   if (summary) {
     await c.env.DB.prepare(
       `UPDATE runs SET status = 'running', agent = COALESCE(?, agent), model = COALESCE(?, model),
-         cost_usd = COALESCE(?, cost_usd), tokens_input = COALESCE(?, tokens_input),
-         tokens_output = COALESCE(?, tokens_output), tokens_reasoning = COALESCE(?, tokens_reasoning),
-         tokens_cache_read = COALESCE(?, tokens_cache_read), tokens_cache_write = COALESCE(?, tokens_cache_write)
+         cost_usd = CASE WHEN ? IS NULL THEN cost_usd ELSE COALESCE(cost_usd, 0) + ? END,
+         tokens_input = CASE WHEN ? IS NULL THEN tokens_input ELSE COALESCE(tokens_input, 0) + ? END,
+         tokens_output = CASE WHEN ? IS NULL THEN tokens_output ELSE COALESCE(tokens_output, 0) + ? END,
+         tokens_reasoning = CASE WHEN ? IS NULL THEN tokens_reasoning ELSE COALESCE(tokens_reasoning, 0) + ? END,
+         tokens_cache_read = CASE WHEN ? IS NULL THEN tokens_cache_read ELSE COALESCE(tokens_cache_read, 0) + ? END,
+         tokens_cache_write = CASE WHEN ? IS NULL THEN tokens_cache_write ELSE COALESCE(tokens_cache_write, 0) + ? END
        WHERE id = ?`,
     )
       .bind(
         summary.agent ?? null,
         summary.model ?? null,
         summary.cost ?? null,
+        summary.cost ?? null,
+        summary.tokens.input ?? null,
         summary.tokens.input ?? null,
         summary.tokens.output ?? null,
+        summary.tokens.output ?? null,
+        summary.tokens.reasoning ?? null,
         summary.tokens.reasoning ?? null,
         summary.tokens.cacheRead ?? null,
+        summary.tokens.cacheRead ?? null,
+        summary.tokens.cacheWrite ?? null,
         summary.tokens.cacheWrite ?? null,
         run.id,
       )
@@ -519,58 +656,101 @@ interface RunRow {
   status: string | null
 }
 
-async function findOrCreateRun(env: Env, repository: string, traceKey: string, runId?: number): Promise<RunRow | null> {
+async function findOrCreateRun(
+  env: Env,
+  repository: string,
+  traceKey: string,
+  runId?: number,
+  githubRunId?: number,
+  meta?: {
+    trigger?: RunTrigger
+    threadNumber?: number | null
+    task?: TaskMode | null
+    request?: string | null
+    branch?: string | null
+  },
+): Promise<RunRow | null> {
+  let found: RunRow | null = null
   if (runId) {
-    const existing = await env.DB.prepare("SELECT id, status FROM runs WHERE id = ?").bind(runId).first<RunRow>()
-    if (existing) return existing
+    found = await env.DB.prepare("SELECT id, status FROM runs WHERE id = ?").bind(runId).first<RunRow>()
   }
-  const byKey = await env.DB.prepare("SELECT id, status FROM runs WHERE trace_key = ?").bind(traceKey).first<RunRow>()
-  if (byKey) return byKey
+  if (!found) {
+    found = await env.DB.prepare("SELECT id, status FROM runs WHERE trace_key = ?").bind(traceKey).first<RunRow>()
+  }
 
-  // A run started by a comment, not by the dashboard: the row is created on the
-  // first batch. `ON CONFLICT` makes two batches racing for it harmless.
-  const inserted = await env.DB.prepare(
-    `INSERT INTO runs (repository, trigger, task, status, trace_key) VALUES (?, 'manual', 'commands', 'running', ?)
-     ON CONFLICT(trace_key) DO UPDATE SET status = 'running'`,
+  if (found) {
+    if (githubRunId || meta?.branch) {
+      await env.DB.prepare(
+        `UPDATE runs SET github_run_id = COALESCE(?, github_run_id), branch = COALESCE(?, branch) WHERE id = ?`,
+      )
+        .bind(githubRunId ?? null, meta?.branch ?? null, found.id)
+        .run()
+    }
+    return found
+  }
+
+  // A run started by a comment or webhook, not by the dashboard: the row is
+  // created on the first batch. `ON CONFLICT` makes two batches racing harmless,
+  // and re-selecting guarantees the real row id even on conflict.
+  await env.DB.prepare(
+    `INSERT INTO runs (repository, github_run_id, trigger, thread_number, task, branch, request, status, trace_key)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'running', ?)
+     ON CONFLICT(trace_key) DO UPDATE SET
+       github_run_id = COALESCE(excluded.github_run_id, runs.github_run_id),
+       branch = COALESCE(excluded.branch, runs.branch)`,
   )
-    .bind(repository, traceKey)
+    .bind(
+      repository,
+      githubRunId ?? null,
+      meta?.trigger ?? "manual",
+      meta?.threadNumber ?? null,
+      meta?.task ?? "commands",
+      meta?.branch ?? null,
+      meta?.request ? meta.request.slice(0, 2000) : null,
+      traceKey,
+    )
     .run()
-  return { id: Number(inserted.meta.last_row_id), status: "running" }
+
+  return env.DB.prepare("SELECT id, status FROM runs WHERE trace_key = ?").bind(traceKey).first<RunRow>()
 }
 
-/** The most recent step's numbers, or null when the batch had none. */
+/** Sum cost and tokens across every step in the batch, or null when empty. */
 function summarise(events: TraceEvent[]) {
   let agent: string | undefined
   let model: string | undefined
   let cost: number | undefined
-  let tokens: TraceEvent extends never ? never : NonNullable<Extract<TraceEvent, { kind: "step" }>["payload"]["tokens"]> | undefined
-  let lastStep: number | undefined
-
-  for (let i = events.length - 1; i >= 0; i -= 1) {
-    const event = events[i]!
-    if (event.kind === "step" && event.payload.tokens) {
-      tokens = event.payload.tokens
-      lastStep = i
-      break
-    }
-  }
+  let hasTokens = false
+  const tokens = { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 }
 
   for (const event of events) {
     if (event.kind !== "step") continue
     if (event.payload.agent) agent = event.payload.agent
     if (event.payload.model) model = event.payload.model
     if (typeof event.payload.cost === "number") cost = (cost ?? 0) + event.payload.cost
+    if (event.payload.tokens) {
+      hasTokens = true
+      tokens.input += Number(event.payload.tokens.input ?? 0)
+      tokens.output += Number(event.payload.tokens.output ?? 0)
+      tokens.reasoning += Number(event.payload.tokens.reasoning ?? 0)
+      tokens.cacheRead += Number(event.payload.tokens.cacheRead ?? 0)
+      tokens.cacheWrite += Number(event.payload.tokens.cacheWrite ?? 0)
+    }
   }
 
-  if (tokens === undefined && agent === undefined && cost === undefined) return null
-  return { agent, model, cost, tokens: tokens ?? {} }
+  if (!hasTokens && agent === undefined && model === undefined && cost === undefined) return null
+  return {
+    agent,
+    model,
+    cost,
+    tokens: (hasTokens ? tokens : {}) as TokenCounts,
+  }
 }
 
 // ------------------------------------------------------------------ config
 
 app.get("/api/config", async (c) => {
   const session = await requireSession(c)
-  const repository = c.req.query("repository") ?? c.env.CONFIG_REPO
+  const repository = assertValidRepo(c.req.query("repository") ?? c.env.CONFIG_REPO)
   if (!(await userPermission(session.token, repository))) throw new HTTPException(403, { message: "no access" })
 
   const file = await readFile(session.token, repository, c.env.CONFIG_PATH)
@@ -590,14 +770,17 @@ app.get("/api/config", async (c) => {
  */
 app.put("/api/config", async (c) => {
   const session = await requireSession(c)
-  const body = await c.req.json<{ repository?: string; body?: string; sha?: string; message?: string; branch?: string }>()
+  const body = await parseJson<{ repository?: string; body?: string; sha?: string; message?: string; branch?: string }>(c.req)
 
-  const repository = body.repository ?? c.env.CONFIG_REPO
+  const repository = assertValidRepo(body.repository ?? c.env.CONFIG_REPO)
   await assertCanConfigure(session, repository)
   if (typeof body.body !== "string") throw new HTTPException(400, { message: "body is required" })
   if (body.body.length > 512 * 1024) throw new HTTPException(413, { message: "the configuration is too large" })
 
   const current = await readFile(session.token, repository, c.env.CONFIG_PATH)
+  if (body.sha && current?.sha && body.sha !== current.sha) {
+    throw new HTTPException(409, { message: "the file changed on GitHub since you loaded it; reload and merge your edits" })
+  }
   const message = body.message?.trim() || "config: update from the dashboard"
 
   const written = await writeFile(session.token, repository, c.env.CONFIG_PATH, body.body, message, current?.sha, body.branch)
@@ -615,7 +798,7 @@ app.put("/api/config", async (c) => {
 
 app.get("/api/config/revisions", async (c) => {
   const session = await requireSession(c)
-  const repository = c.req.query("repository") ?? c.env.CONFIG_REPO
+  const repository = assertValidRepo(c.req.query("repository") ?? c.env.CONFIG_REPO)
   if (!(await userPermission(session.token, repository))) throw new HTTPException(403, { message: "no access" })
 
   const rows = await c.env.DB.prepare(
@@ -630,7 +813,7 @@ app.get("/api/config/revisions", async (c) => {
 
 app.get("/api/config/revisions/:id", async (c) => {
   const session = await requireSession(c)
-  const id = Number(c.req.param("id"))
+  const id = parsePositiveInt(c.req.param("id"))
   const row = await c.env.DB.prepare("SELECT repository, body FROM config_revisions WHERE id = ?").bind(id).first<{ repository: string; body: string }>()
   if (!row) throw new HTTPException(404, { message: "no such revision" })
   if (!(await userPermission(session.token, row.repository))) throw new HTTPException(403, { message: "no access" })
@@ -641,19 +824,32 @@ app.get("/api/config/revisions/:id", async (c) => {
 
 /** Totals per repository, for the dashboard's opening view. */
 app.get("/api/stats", async (c) => {
-  await requireSession(c)
-  const rows = await c.env.DB.prepare(
-    `SELECT repository,
-            COUNT(*) AS runs,
-            SUM(CASE WHEN status = 'succeeded' THEN 1 ELSE 0 END) AS succeeded,
-            SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed,
-            SUM(COALESCE(cost_usd, 0)) AS cost,
-            SUM(COALESCE(tokens_input, 0) + COALESCE(tokens_output, 0) + COALESCE(tokens_reasoning, 0)) AS tokens,
-            SUM(COALESCE(tokens_cache_read, 0)) AS cached,
-            MAX(started_at) AS last_run
-     FROM runs GROUP BY repository ORDER BY runs DESC LIMIT 50`,
-  ).all<Record<string, unknown>>()
-  return c.json({ stats: rows.results ?? [] })
+  const session = await requireSession(c)
+  const [rows, userRepos] = await Promise.all([
+    c.env.DB.prepare(
+      `SELECT repository,
+              COUNT(*) AS runs,
+              SUM(CASE WHEN status = 'succeeded' THEN 1 ELSE 0 END) AS succeeded,
+              SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed,
+              SUM(COALESCE(cost_usd, 0)) AS cost,
+              SUM(COALESCE(tokens_input, 0) + COALESCE(tokens_output, 0) + COALESCE(tokens_reasoning, 0)) AS tokens,
+              SUM(COALESCE(tokens_cache_read, 0)) AS cached,
+              MAX(started_at) AS last_run
+       FROM runs GROUP BY repository ORDER BY runs DESC LIMIT 100`,
+    ).all<Record<string, unknown>>(),
+    listUserRepos(session.token),
+  ])
+
+  const known = new Set(userRepos.map((repo) => repo.full_name.toLowerCase()))
+  const cache = new Map<string, boolean>()
+  const visible: Record<string, unknown>[] = []
+  for (const row of rows.results ?? []) {
+    if (await canAccessRepo(session.token, String(row.repository), known, cache)) {
+      visible.push(row)
+      if (visible.length >= 50) break
+    }
+  }
+  return c.json({ stats: visible })
 })
 
 // ------------------------------------------------------------------ errors
@@ -698,7 +894,7 @@ export default app
  */
 app.get("/api/room/:key", async (c) => {
   const key = c.req.param("key")
-  if (c.req.header("upgrade") !== "websocket") {
+  if (c.req.header("upgrade")?.toLowerCase() !== "websocket") {
     // A plain GET is a state check: is this run live, and how many are watching.
     const id = c.env.ROOM.idFromName(key)
     return c.env.ROOM.get(id).fetch(c.req.raw)
@@ -709,7 +905,7 @@ app.get("/api/room/:key", async (c) => {
   if (role === "runner") {
     const timestamp = c.req.query("ts") ?? ""
     const signature = c.req.query("sig") ?? ""
-    if (!timestamp || Math.abs(Date.now() - Number(timestamp)) > 15 * 60 * 1000) {
+    if (!freshTimestamp(timestamp, 15 * 60 * 1000)) {
       throw new HTTPException(401, { message: "stale runner link" })
     }
     const expected = await hmacHex(c.env.TRACE_SECRET, `${key}.${timestamp}`)
@@ -748,7 +944,7 @@ app.post("/api/room/:key/ticket", async (c) => {
   const timestamp = c.req.header("x-trace-timestamp") ?? ""
   const signature = c.req.header("x-trace-signature") ?? ""
 
-  if (!timestamp || Math.abs(Date.now() - Number(timestamp)) > 5 * 60 * 1000) {
+  if (!freshTimestamp(timestamp, 5 * 60 * 1000)) {
     throw new HTTPException(401, { message: "stale request" })
   }
   if (!constantTimeEqual(await hmacHex(c.env.TRACE_SECRET, `${timestamp}.${body}`), signature)) {

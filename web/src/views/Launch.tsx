@@ -27,7 +27,7 @@ const TASKS = [
 ] as const
 
 /** Levels the free-pi provider maps to model variants. */
-const REASONING = ["off", "low", "medium", "high", "max"] as const
+const REASONING = ["none", "minimal", "low", "medium", "high", "max"] as const
 
 export function LaunchView() {
   const navigate = useNavigate()
