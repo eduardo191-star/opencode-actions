@@ -341,6 +341,10 @@ export async function handleIssue(
   // failed fetch used to leave another branch in `FETCH_HEAD`, so this issue's
   // branch could start from a different issue's work.
   if (prepared) {
+    // The workflow checks out with `persist-credentials: false`, so the first
+    // fetch needs the bot's own credential before it can read the branch.
+    await configureIdentity(ctx.workspace, config)
+    await enableAgentPush(ctx.workspace)
     if (!(await checkoutRemoteBranch(ctx.workspace, prepared.branch))) {
       ctx.log(`could not read ${prepared.branch} from origin; the agent will start from the current tree`)
     }
@@ -569,6 +573,10 @@ export async function handleComment(
   if (input.kind === "pull_request") {
     const pull = await github.getPull(repo, input.issueNumber).catch(() => null)
     if (pull?.head?.ref) {
+      // `persist-credentials: false` means the workflow's checkout leaves no
+      // credential behind, and an anonymous fetch cannot read the branch.
+      await configureIdentity(ctx.workspace, config)
+      await enableAgentPush(ctx.workspace)
       const on = await checkoutPullBranch(ctx.workspace, `${repo.owner}/${repo.repo}`, pull.head.ref).catch(() => null)
       if (on) ctx.log(`checkout: ${on}`)
       else ctx.log(`checkout: could not switch to ${pull.head.ref}; reading the default branch`)
@@ -1197,7 +1205,11 @@ export async function implementOnBranch(
 
   // A run started from a comment may have been checked out on the default
   // branch. Put the workspace on the pull request's branch before the prompt is
-  // built so every file the agent reads is the file under review.
+  // built so every file the agent reads is the file under review. The
+  // credential comes first: the workflow checks out with
+  // `persist-credentials: false`, so an anonymous fetch cannot read the branch.
+  await configureIdentity(ctx.workspace, config)
+  await enableAgentPush(ctx.workspace)
   const on = await checkoutPullBranch(ctx.workspace, `${repo.owner}/${repo.repo}`, branch).catch(() => null)
   if (on) ctx.log(`checkout: ${on}`)
   else ctx.log(`checkout: could not switch to ${branch}; reading the current branch`)

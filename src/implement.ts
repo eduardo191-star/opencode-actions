@@ -146,6 +146,12 @@ export async function implementIssue(ctx: {
   // still hold another branch after a failed fetch) so the tree this pass reads
   // is this issue's work and nothing else's. If it cannot be read, the pass
   // stops instead of committing another branch's files under this issue.
+  //
+  // The credential is configured first: the workflow checks out with
+  // `persist-credentials: false`, so a fetch before this reads the remote
+  // anonymously and fails even though the branch is there.
+  await configureIdentity(ctx.workspace, config)
+  await enableAgentPush(ctx.workspace)
   if (!(await checkoutRemoteBranch(ctx.workspace, branch))) {
     throw new Error(`could not read ${branch} from origin; refusing to build this pass on another branch's tree`)
   }
@@ -165,8 +171,6 @@ export async function implementIssue(ctx: {
   // old shape ran a second agent on the first one's leftovers, so the branch
   // carried files neither pass had a reason to write and the commit was billed
   // twice.
-  await configureIdentity(ctx.workspace, config)
-  await enableAgentPush(ctx.workspace)
   // Hooks and a PATH guard: the agent is told to stay on this branch, and this
   // makes it true even when the model reaches for `checkout` or `push main`.
   await guardBranch(ctx.workspace, branch)
